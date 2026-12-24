@@ -1,0 +1,16 @@
+/* Only what the tracker's own stylesheet doesn't have. */
+html { scrollbar-gutter: auto }
+body { display: grid; grid-template-rows: auto minmax(0, 1fr); block-size: 100dvh; min-block-size: 0 }
+[hidden] { display: none !important }
+.strip { border-block-end: 1px solid var(--line); background: var(--raised); font-size: .875rem; line-height: 1.45 }
+.strip .frame { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; min-block-size: 3.25rem; padding-block: .25rem }
+.strip p { color: var(--muted) }
+.strip strong { color: var(--cream); font-weight: 600 }
+.strip button { flex: none; font-size: .875rem }
+#start { align-self: start; padding-block: clamp(1.75rem, 1.2rem + 2vw, 3.25rem) 5rem }
+#start > p:has(button:not([hidden])) { margin-block-start: 1.5rem }
+progress { display: block; inline-size: min(100%, 28rem); block-size: .5rem; margin-block-start: 1.5rem; border: 0; border-radius: 3px; overflow: hidden; background: var(--inset); accent-color: var(--green) }
+progress::-webkit-progress-bar { background: var(--inset) }
+progress::-webkit-progress-value { background: var(--green) }
+progress::-moz-progress-bar { background: var(--green) }
+iframe { display: block; inline-size: 100%; block-size: 100%; border: 0 }

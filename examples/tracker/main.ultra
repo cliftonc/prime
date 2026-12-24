@@ -488,7 +488,45 @@ io font_file (dir:bytes, name) # @effects(read,write,alloc,io)
   html_push path name
   return (file_read path)
 
+# Everything the handlers need. 0 if a setting is wrong.
+io new_app (w:Web) # @effects(read,write,alloc,io)
+  a:App = alloc App
+  a.web = w
+  a.db = 0
+  a.checked = 0
+  a.try_after = 0
+  a.host = setting "PGHOST" "127.0.0.1"
+  a.user = setting "PGUSER" "postgres"
+  a.dbname = setting "PGDATABASE" "tracker"
+  a.port = number_setting "PGPORT" "5432"
+  if a.port < 1 || a.port > 65535
+    log "PGPORT is not a port number" 0
+    return 0
+  end
+  a.css = stylesheet
+  a.icon = icon
+  fonts:bytes = setting "TRACKER_FONTS" ""
+  a.inter = font_file fonts "InterVariable.woff2"
+  a.oswald = font_file fonts "Oswald-Variable.woff2"
+  a.plex = font_file fonts "IBMPlexMono-Medium.woff2"
+  return a
+
+# One request from standard input, its answer to standard output, then stop.
+# TRACKER_HOME is the address people see, such as https://example.com. The
+# browser version in examples/tracker-web runs the tracker this way.
+io answer_one (home:bytes) # @effects(read,write,alloc,io,state,trap)
+  made = new_app (web_for_one (io_read_all 0) 1 home)
+  if made == 0
+    return 2
+  end
+  handle made 0
+  return 0
+
 io main () # @effects(read,write,alloc,io,state,trap)
+  home:bytes = setting "TRACKER_HOME" ""
+  if bytes_len home > 0
+    return (answer_one home)
+  end
   # UltraLang's own tcp_listen accepts connections from the whole network. So the
   # socket is opened by start.sh, on 127.0.0.1 only, and handed over by number.
   fd = number_setting "TRACKER_LISTEN_FD" "none"
@@ -502,26 +540,10 @@ io main () # @effects(read,write,alloc,io,state,trap)
     log "could not use the socket from start.sh" 0
     return 2
   end
-
-  a:App = alloc App
-  a.web = new_web srv port
-  a.db = 0
-  a.checked = 0
-  a.try_after = 0
-  a.host = setting "PGHOST" "127.0.0.1"
-  a.user = setting "PGUSER" "postgres"
-  a.dbname = setting "PGDATABASE" "tracker"
-  a.port = number_setting "PGPORT" "5432"
-  if a.port < 1 || a.port > 65535
-    log "PGPORT is not a port number" 0
+  a:App = new_app (new_web srv port)
+  if a == 0
     return 2
   end
-  a.css = stylesheet
-  a.icon = icon
-  fonts:bytes = setting "TRACKER_FONTS" ""
-  a.inter = font_file fonts "InterVariable.woff2"
-  a.oswald = font_file fonts "Oswald-Variable.woff2"
-  a.plex = font_file fonts "IBMPlexMono-Medium.woff2"
 
   if (database_ready a) == 0
     log "no database yet, will keep trying" (p.error a.db)

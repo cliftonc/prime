@@ -64,6 +64,7 @@ start live-library     bash tests/live/core_run.sh "$port"
 start generator        sh tests/gen/run.sh
 start live-generator   sh tests/live/gen.sh
 start tracker          python3 tests/tracker/run.py
+start tracker-web      node tests/web/run.mjs
 [ -f tests/docs/run.sh ] && start doc-samples sh tests/docs/run.sh
 [ "${1:-}" = --names ] && start reserved-names python3 tests/gen/names.py
 wait

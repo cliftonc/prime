@@ -29,6 +29,7 @@
 <section><p class="label">Example and limits</p><h1>An issue tracker, and the edges</h1><p class="lead">The example is a web app in one native binary. It keeps projects and their issues in Postgres, and all of its queries go through prime.</p></section>
 <section class="flow" aria-labelledby="the-tracker"><h2 id="the-tracker">The tracker</h2>
 <p>You can add projects and issues, edit an issue, move it along, remove it, and filter by status and priority. A project and its first issues are saved in one transaction, so you get all of them or none.</p>
+<p><a href="tracker/">Try it in your browser</a>. This is the same tracker and the same prime, compiled to WebAssembly, with <a href="https://pglite.dev">PGlite</a> as its Postgres. The first visit downloads about 6 MB. Your issues stay in your browser and nothing is sent to a server.</p>
 <figure class="shot"><a href="assets/tracker-desktop.webp"><img src="assets/tracker-desktop.webp" width="1440" height="953" alt="A project page listing eight issues with their priority, status and buttons to move them, beside a form for adding an issue." loading="lazy"></a><figcaption>One project, with the issues sorted by priority.</figcaption></figure>
 <figure class="shot narrow"><a href="assets/tracker-phone.webp"><img src="assets/tracker-phone.webp" width="780" height="2182" alt="The same project on a phone, showing two issues." loading="lazy"></a><figcaption>The same project on a phone, filtered to open issues with high priority.</figcaption></figure>
 </section>
@@ -73,9 +74,9 @@
 <div><dt>Dates and times</dt><dd>The types are <code>int</code>, <code>bool</code> and <code>text</code>. You could store a time as a number of seconds.</dd></div>
 <div><dt>Changing tables</dt><dd><code>primegen</code> writes SQL that creates tables. If a table already exists, you change it yourself, and <code>store.open</code> reports an error until the declaration matches.</dd></div>
 <div><dt>Circular references</dt><dd>A table can’t reference itself, and tables can’t reference each other in a loop.</dd></div>
-<div><dt>Host names</dt><dd>One host, given as an IPv4 address or <code>localhost</code>. Other names aren’t looked up.</dd></div>
+<div><dt>Host names</dt><dd>One host, given as an IPv4 address or <code>localhost</code>. Other names aren’t looked up. A host of <code>fd:N</code> uses a descriptor that is already connected, which is how the browser demo reaches PGlite.</dd></div>
 <div><dt>Large values</dt><dd>A message to or from Postgres can be at most 16 MB.</dd></div>
-<div><dt>Other systems</dt><dd>Tested only on a Mac with an Apple chip, with the UltraLang build described on the <a href="index.html#get-a-newer-ultralang">Start page</a>.</dd></div></dl>
+<div><dt>Other systems</dt><dd>Tested on a Mac with an Apple chip, and as WebAssembly in Chrome, with the UltraLang build described on the <a href="index.html#get-a-newer-ultralang">Start page</a>.</dd></div></dl>
 </section>
 <section class="flow" aria-labelledby="licences"><h2 id="licences">Licences</h2>
 <p>prime is under the MIT licence. The text is in <code>LICENSE</code>, and a copy sits in <code>lib/prime</code> so that it travels with the library. The UltraLang repository had no licence file when this was written, so check there before you share copies of UltraLang’s own library code.</p>

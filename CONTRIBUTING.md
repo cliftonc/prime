@@ -21,7 +21,7 @@ Open an [issue](https://github.com/cliftonc/prime/issues/new) with a title start
 
 ## Setup
 
-You need macOS on Apple silicon, Postgres 18's command-line tools, Python 3, and the [GitHub CLI](https://cli.github.com) signed in.
+You need macOS on Apple silicon, Postgres 18's command-line tools, Python 3, Node 22 or later, Google Chrome, and the [GitHub CLI](https://cli.github.com) signed in.
 
 prime needs a newer UltraLang than its current release. This fetches the project's own CI build. GitHub deletes these builds after a while, so a later one may be needed.
 

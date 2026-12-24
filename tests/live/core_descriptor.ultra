@@ -1,0 +1,80 @@
+# A connection someone else opened, given to prime as "fd:N". See core_run.sh.
+use prime as p
+use ./core_util
+
+io _port () # @effects(read,write,alloc,io)
+  b:bytes = env_get "PRIME_TEST_PORT"
+  return parse_i64 (bytes_ptr b) (bytes_len b)
+
+io _given (fd) # @effects(read,write,alloc,io,state,trap)
+  host = bytes_new 8
+  bytes_push host "fd:"
+  bytes_push_i64 host fd
+  # The port means nothing here, so an impossible one must do no harm.
+  return (p.connect_buf host 0 (p.lit "prime") (p.lit "prime"))
+
+test it_answers_like_any_other_connection
+  db = _given (tcp_connect 0x7f000001 (_port))
+  assert (p.ok db)
+  assert (live_fresh db "core_fd")
+  assert (live_put db "core_fd" 1 1 (p.lit "a"))
+  t = p.begin db
+  assert (live_put t "core_fd" 2 1 (p.lit "b"))
+  assert (p.rollback t)
+  t = p.begin db
+  assert (live_put t "core_fd" 3 1 (p.lit "c"))
+  assert (p.commit t)
+  assert_eq (live_count db "core_fd") 2
+  assert (live_refused db "select 1/0" "division by zero")
+  assert (live_refused db "begin" "use begin instead")
+  p.close db
+end
+
+test values_larger_than_any_buffer
+  db = _given (tcp_connect 0x7f000001 (_port))
+  big = bytes_new 3000000
+  for i 0 3000000
+    bytes_push_u8 big ('a' + i % 26)
+  end
+  ps = vec_new 1
+  p.param_text ps big
+  r = p.exec db (p.lit "select $1") ps
+  assert (r)
+  assert (live_same (p.cell_text r 0 0) big)
+  p.close db
+end
+
+test it_is_one_connection
+  db = _given (tcp_connect 0x7f000001 (_port))
+  t = p.begin db
+  assert (t != 0)
+  # Logging in again on the same descriptor would corrupt the first login.
+  assert_eq (p.exec db (p.lit "select 1") (vec_new 1)) 0
+  assert (live_says db "only one connection")
+  assert_eq (p.begin db) 0
+  assert (live_run t "select 1")
+  assert (p.commit t)
+  assert (live_run db "select 1")
+  p.close db
+end
+
+test once_closed_it_stays_closed
+  db = _given (tcp_connect 0x7f000001 (_port))
+  other = live_open
+  ps = vec_new 1
+  p.param_int ps (p.cell_int (live_run db "select pg_backend_pid()") 0 0)
+  assert (p.exec other (p.lit "select pg_terminate_backend($1::int)") ps)
+  live_nap 200
+  # The number may belong to something else by now, so it must not be reused.
+  assert_eq (p.exec db (p.lit "select 1") (vec_new 1)) 0
+  assert_eq (p.exec db (p.lit "select 1") (vec_new 1)) 0
+  assert (live_says db "busy or closed")
+  p.close db
+  p.close other
+end
+
+test a_wrong_descriptor_is_an_error
+  db = _given 999
+  assert_eq (p.ok db) 0
+  assert (live_says db "connection lost during login")
+end

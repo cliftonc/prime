@@ -5,9 +5,9 @@ use web/html
 
 io stylesheet () # @effects(read,write,alloc)
   o = bytes_new 8192
-  html_push o "@font-face{font-family:Inter;src:url(/assets/inter.woff2) format('woff2');font-weight:100 900;font-display:swap}\n"
-  html_push o "@font-face{font-family:Oswald;src:url(/assets/oswald.woff2) format('woff2');font-weight:200 700;font-display:swap}\n"
-  html_push o "@font-face{font-family:'IBM Plex Mono';src:url(/assets/plex.woff2) format('woff2');font-weight:500;font-display:swap}\n"
+  html_push o "@font-face{font-family:Inter;src:url(inter.woff2) format('woff2');font-weight:100 900;font-display:swap}\n"
+  html_push o "@font-face{font-family:Oswald;src:url(oswald.woff2) format('woff2');font-weight:200 700;font-display:swap}\n"
+  html_push o "@font-face{font-family:'IBM Plex Mono';src:url(plex.woff2) format('woff2');font-weight:500;font-display:swap}\n"
   html_push o ":root{color-scheme:dark;--ground:oklch(.1332 .0097 165.2);--raised:oklch(.1733 .0136 159.5);--inset:oklch(.2057 .0189 157.9);--line:oklch(.3124 .0256 158.2);--strong:oklch(.56 .0384 158.2);--green:oklch(.8085 .1738 153.5);--pale:oklch(.8567 .0738 156.1);--cream:oklch(.961 .0124 91.5);--muted:oklch(.7906 .0165 154.4);--amber:oklch(.8089 .1563 70.9);--on-green:oklch(.1726 .0316 156);--sans:Inter,'Helvetica Neue',Arial,sans-serif;--mono:'IBM Plex Mono',ui-monospace,Menlo,monospace;--display:Oswald,'Arial Narrow',Impact,sans-serif}\n"
   html_push o "*,::before,::after{box-sizing:border-box;min-width:0}\n"
   html_push o "html{background:var(--ground);-webkit-text-size-adjust:100%;scrollbar-gutter:stable}\n"

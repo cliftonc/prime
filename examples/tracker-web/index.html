@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'">
+<title>Tracker</title>
+<link rel="icon" href="assets/icon.svg">
+<link rel="stylesheet" href="assets/tracker.css">
+<link rel="stylesheet" href="page.css">
+<script type="module" src="page.js"></script>
+</head>
+<body>
+<aside class="strip" aria-label="About this demo">
+  <div class="frame">
+    <p><strong>This all runs in your browser</strong>, database included. Nothing you type is sent to a server. <span id="kept"></span></p>
+    <button id="reset" hidden>Start over</button>
+  </div>
+</aside>
+<div id="start" class="frame">
+  <h1 id="heading">Starting the tracker</h1>
+  <p id="detail" class="sub">Getting ready…</p>
+  <progress id="bar" max="1" aria-label="Download"></progress>
+  <p><button id="again" class="primary" hidden>Try again</button></p>
+  <noscript><p class="say bad">This demo needs JavaScript and WebAssembly.</p></noscript>
+</div>
+<iframe id="app" title="Tracker" src="frame.html" hidden></iframe>
+</body>
+</html>

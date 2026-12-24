@@ -1,0 +1,2 @@
+/* page.js moves focus here after each page, as loading a page would. */
+main:focus { outline: none }

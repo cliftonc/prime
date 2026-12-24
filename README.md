@@ -14,6 +14,8 @@ issues.save db i
 urgent:vec = issues.all db (p.both (issues.status_is 1) (issues.priority_over 2))
 ```
 
+[Read the docs](https://prime.infinitesoftwarefactory.com) or [try the tracker in your browser](https://prime.infinitesoftwarefactory.com/tracker/), where prime runs as WebAssembly against [PGlite](https://pglite.dev).
+
 prime is independent and not an official UltraLang project.
 
 ## What is checked
@@ -32,7 +34,7 @@ scripts/verify.sh          # everything, under a minute
 scripts/verify.sh --names  # also every reserved name, about 4 minutes
 ```
 
-You need Postgres 18's command-line tools and Python 3.
+You need Postgres 18's command-line tools, Python 3, Node 22 or later, and Google Chrome.
 
 ## Toolchain
 
@@ -47,7 +49,7 @@ prime suits local tools and experiments, not production services.
 - No query timeout: if Postgres stalls, so does the app.
 - UltraLang doesn't free returned memory, so long-running apps grow. Loading 20 issues keeps about 6 KB.
 - If Postgres hangs up during a write, macOS can kill the program. Start it with `trap '' PIPE`, as `examples/tracker/start.sh` does.
-- Tested on macOS arm64 only.
+- Tested on macOS arm64, and as WebAssembly in Chrome.
 
 ## Layout
 
@@ -56,7 +58,8 @@ prime suits local tools and experiments, not production services.
 | `lib/prime` | The library. Copy it into your app's `lib/`. |
 | `tools/primegen` | Turns `schema/tables.prime` into Ultra modules and `schema.sql` |
 | `examples/tracker` | An issue tracker built with prime |
-| `site` | The documentation site |
+| `examples/tracker-web` | The same tracker, built for the browser |
+| `site` | The documentation site. `scripts/build-site.sh` adds the browser tracker to it. |
 | `tests`, `scripts` | The checks above |
 
 ## License
