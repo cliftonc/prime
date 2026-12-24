@@ -2,7 +2,7 @@
 # declaration and run primegen again.
 use prime as p
 
-struct Issue (key, project, title, status, priority)
+struct Issue (key, project, parent, has_parent, title, status, priority, due, has_due)
 
 # Filters
 io key_is (v) # @effects(read,write,alloc)
@@ -25,6 +25,20 @@ io project_under (v) # @effects(read,write,alloc)
   return (p.pred_int "project" 4 v)
 io project_in (ks) # @effects(read,write,alloc)
   return (p.pred_in "project" ks)
+io parent_is (v) # @effects(read,write,alloc)
+  return (p.pred_int "parent" 1 v)
+io parent_not (v) # @effects(read,write,alloc)
+  return (p.pred_int "parent" 8 v)
+io parent_over (v) # @effects(read,write,alloc)
+  return (p.pred_int "parent" 3 v)
+io parent_under (v) # @effects(read,write,alloc)
+  return (p.pred_int "parent" 4 v)
+io parent_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "parent" ks)
+io parent_missing () # @effects(read,write,alloc)
+  return (p.pred_missing "parent")
+io parent_present () # @effects(read,write,alloc)
+  return (p.pred_present "parent")
 io title_is (v) # @effects(read,write,alloc)
   return (p.pred_text "title" 1 v)
 io title_not (v) # @effects(read,write,alloc)
@@ -49,42 +63,104 @@ io priority_under (v) # @effects(read,write,alloc)
   return (p.pred_int "priority" 4 v)
 io priority_in (ks) # @effects(read,write,alloc)
   return (p.pred_in "priority" ks)
+io due_is (v) # @effects(read,write,alloc)
+  return (p.pred_time "due" 1 v)
+io due_not (v) # @effects(read,write,alloc)
+  return (p.pred_time "due" 8 v)
+io due_over (v) # @effects(read,write,alloc)
+  return (p.pred_time "due" 3 v)
+io due_under (v) # @effects(read,write,alloc)
+  return (p.pred_time "due" 4 v)
+io due_missing () # @effects(read,write,alloc)
+  return (p.pred_missing "due")
+io due_present () # @effects(read,write,alloc)
+  return (p.pred_present "due")
 
 # Orders
 io by_key () # @effects(read,write,alloc)
   return (p.order_col "key")
 io by_project () # @effects(read,write,alloc)
   return (p.order_col "project")
+io by_parent () # @effects(read,write,alloc)
+  return (p.order_maybe "parent")
 io by_title () # @effects(read,write,alloc)
   return (p.order_col "title")
 io by_status () # @effects(read,write,alloc)
   return (p.order_col "status")
 io by_priority () # @effects(read,write,alloc)
   return (p.order_col "priority")
+io by_due () # @effects(read,write,alloc)
+  return (p.order_maybe "due")
 
 # A new Issue with every number 0 and every text empty.
 io fresh () # @effects(write,alloc)
   i:Issue = alloc Issue
   i.key = 0
   i.project = 0
+  i.parent = 0
+  i.has_parent = 0
   i.title = bytes_new 1
   i.status = 0
   i.priority = 0
+  i.due = 0
+  i.has_due = 0
   return i
+
+# Columns that may have no value. has_ says whether there is one.
+io set_parent (i:Issue, v) # @effects(write)
+  i.parent = v
+  i.has_parent = 1
+  return 1
+io clear_parent (i:Issue) # @effects(write)
+  i.parent = 0
+  i.has_parent = 0
+  return 1
+io set_due (i:Issue, v) # @effects(write)
+  i.due = v
+  i.has_due = 1
+  return 1
+io clear_due (i:Issue) # @effects(write)
+  i.due = 0
+  i.has_due = 0
+  return 1
+
+# 0 if a value was set without its has_ field, which would save as NULL.
+io _flagged (db, i:Issue) # @effects(read,write,alloc)
+  if i.has_parent == 0 && i.parent != 0
+    return (p.fail db "issues: parent has a value but has_parent is 0; use set_parent or clear_parent")
+  end
+  if i.has_due == 0 && i.due != 0
+    return (p.fail db "issues: due has a value but has_due is 0; use set_due or clear_due")
+  end
+  return 1
 
 # Row n of a result, as a new Issue.
 io _row (r, n) # @effects(read,write,alloc)
   i:Issue = alloc Issue
   i.key = p.cell_int r n 0
   i.project = p.cell_int r n 1
-  i.title = p.cell_text r n 2
-  i.status = p.cell_int r n 3
-  i.priority = p.cell_int r n 4
+  i.has_parent = p.cell_bool r n 2
+  i.parent = p.cell_int r n 3
+  i.title = p.cell_text r n 4
+  i.status = p.cell_int r n 5
+  i.priority = p.cell_int r n 6
+  i.has_due = p.cell_bool r n 7
+  i.due = p.cell_time r n 8
   return i
+
+# 0 if a time in the result is one that a number can't hold.
+io _times (db, r) # @effects(read,write,alloc)
+  if p.times_fit db r 8 "issues.due" == 0
+    return 0
+  end
+  return 1
 
 io _rows (db, sql:bytes, ps:vec) # @effects(read,write,alloc,io,state)
   r = p.exec db sql ps
   if r == 0
+    return 0
+  end
+  if _times db r == 0
     return 0
   end
   count = p.row_count r
@@ -96,8 +172,8 @@ io _rows (db, sql:bytes, ps:vec) # @effects(read,write,alloc,io,state)
 
 # Every matching row, lowest key first. 0 if the query failed.
 io all (db, filter) # @effects(read,write,alloc,io,state)
-  sql = bytes_new 139
-  bytes_push sql "select \"key\", \"project\", \"title\", \"status\", \"priority\" from \"issues\" where "
+  sql = bytes_new 285
+  bytes_push sql "select \"key\", \"project\", \"parent\" is not null as \"-\", coalesce(\"parent\", 0) as \"-\", \"title\", \"status\", \"priority\", \"due\" is not null as \"-\", coalesce(encode(timestamptz_send(\"due\"), 'hex'), '') as \"-\" from \"issues\" where "
   ps = vec_new 4
   p.render sql ps filter
   bytes_push sql " order by \"key\""
@@ -105,8 +181,8 @@ io all (db, filter) # @effects(read,write,alloc,io,state)
 
 # One page of matching rows. 0 if the query failed.
 io page (db, filter, ord, limit, offset) # @effects(read,write,alloc,io,state)
-  sql = bytes_new 171
-  bytes_push sql "select \"key\", \"project\", \"title\", \"status\", \"priority\" from \"issues\" where "
+  sql = bytes_new 317
+  bytes_push sql "select \"key\", \"project\", \"parent\" is not null as \"-\", coalesce(\"parent\", 0) as \"-\", \"title\", \"status\", \"priority\", \"due\" is not null as \"-\", coalesce(encode(timestamptz_send(\"due\"), 'hex'), '') as \"-\" from \"issues\" where "
   ps = vec_new 4
   p.render sql ps filter
   bytes_push sql " order by "
@@ -123,13 +199,16 @@ io page (db, filter, ord, limit, offset) # @effects(read,write,alloc,io,state)
 io find (db, k) # @effects(read,write,alloc,io,state)
   ps = vec_new 1
   p.param_int ps k
-  sql = bytes_new 85
-  bytes_push sql "select \"key\", \"project\", \"title\", \"status\", \"priority\" from \"issues\" where \"key\" = $1"
+  sql = bytes_new 231
+  bytes_push sql "select \"key\", \"project\", \"parent\" is not null as \"-\", coalesce(\"parent\", 0) as \"-\", \"title\", \"status\", \"priority\", \"due\" is not null as \"-\", coalesce(encode(timestamptz_send(\"due\"), 'hex'), '') as \"-\" from \"issues\" where \"key\" = $1"
   r = p.exec db sql ps
   if r == 0
     return 0
   end
   if (p.row_count r) != 1
+    return 0
+  end
+  if _times db r == 0
     return 0
   end
   return (_row r 0)
@@ -172,15 +251,56 @@ io project_keys (rows:vec) # @effects(read,write,alloc)
   end
   return (p.distinct out)
 
+# The rows among these whose parent is k. Asks the database nothing.
+io with_parent (rows:vec, k) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new 4
+  for n 0 (vec_len rows)
+    i:Issue = rows[n]
+    if i.parent == k && i.has_parent != 0
+      vec_push out i
+    end
+  end
+  return out
+
+# Each parent these rows name, once, lowest first. Asks the database nothing.
+io parent_keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:Issue = rows[n]
+    if i.has_parent != 0
+      vec_push out i.parent
+    end
+  end
+  return (p.distinct out)
+
 # Insert i and set i.key to the key Postgres chose.
 io add (db, i:Issue) # @effects(read,write,alloc,io,state)
-  ps = vec_new 4
+  if _flagged db i == 0
+    return 0
+  end
+  ps = vec_new 6
   p.param_int ps i.project
+  if i.has_parent == 0
+    p.param_null ps
+  else
+    p.param_int ps i.parent
+  end
   p.param_text ps i.title
   p.param_int ps i.status
   p.param_int ps i.priority
-  sql = bytes_new 103
-  bytes_push sql "insert into \"issues\" (\"project\", \"title\", \"status\", \"priority\") values ($1, $2, $3, $4) returning \"key\""
+  if i.has_due == 0
+    p.param_null ps
+  else
+    p.param_time ps i.due
+  end
+  sql = bytes_new 128
+  bytes_push sql "insert into \"issues\" (\"project\", \"parent\", \"title\", \"status\", \"priority\", \"due\") values ($1, $2, $3, $4, $5, $6) returning \"key\""
   r = p.exec db sql ps
   if r == 0
     return 0
@@ -203,14 +323,27 @@ io _one (db, sql:bytes, ps:vec, msg) # @effects(read,write,alloc,io,state)
 
 # Update the row with i's key. 0 unless exactly one row changed.
 io save (db, i:Issue) # @effects(read,write,alloc,io,state)
-  ps = vec_new 5
+  if _flagged db i == 0
+    return 0
+  end
+  ps = vec_new 7
   p.param_int ps i.project
+  if i.has_parent == 0
+    p.param_null ps
+  else
+    p.param_int ps i.parent
+  end
   p.param_text ps i.title
   p.param_int ps i.status
   p.param_int ps i.priority
+  if i.has_due == 0
+    p.param_null ps
+  else
+    p.param_time ps i.due
+  end
   p.param_int ps i.key
-  sql = bytes_new 97
-  bytes_push sql "update \"issues\" set \"project\" = $1, \"title\" = $2, \"status\" = $3, \"priority\" = $4 where \"key\" = $5"
+  sql = bytes_new 124
+  bytes_push sql "update \"issues\" set \"project\" = $1, \"parent\" = $2, \"title\" = $3, \"status\" = $4, \"priority\" = $5, \"due\" = $6 where \"key\" = $7"
   return (_one db sql ps "issues: no row with this key to save")
 
 # Delete the row with this key. 0 unless exactly one row went.

@@ -37,17 +37,14 @@
 <p>The last three are UltraLang source you can open and read. prime talks to Postgres directly over a TCP socket and needs no C client library.</p>
 </section>
 <section class="flow" aria-labelledby="what-primegen-writes"><h2 id="what-primegen-writes">What primegen writes</h2>
-<p>For <code>table issues</code> you get a module called <code>issues</code> with a struct called <code>Issue</code>, and functions such as <code>issues.find</code> and <code>issues.save</code>. This is the whole of <code>save</code>:</p>
-<figure class="code" data-from="examples/tracker/schema/issues.ultra~"><figcaption><span>schema/issues.ultra</span></figcaption><pre tabindex="0"><code><span class="k">io</span> save (db, i:Issue) <span class="c"># @effects(read,write,alloc,io,state)</span>
-  ps = vec_new <span class="n">5</span>
-  p.param_int ps i.project
-  p.param_text ps i.title
-  p.param_int ps i.status
-  p.param_int ps i.priority
+<p>For <code>table issues</code> you get a module called <code>issues</code> with a struct called <code>Issue</code>, and functions such as <code>issues.find</code> and <code>issues.save</code>. This is the whole of <code>save</code> for <code>table projects</code>:</p>
+<figure class="code" data-from="examples/tracker/schema/projects.ultra~"><figcaption><span>schema/projects.ultra</span></figcaption><pre tabindex="0"><code><span class="k">io</span> save (db, i:Project) <span class="c"># @effects(read,write,alloc,io,state)</span>
+  ps = vec_new 2
+  p.param_text ps i.name
   p.param_int ps i.key
-  sql = bytes_new <span class="n">97</span>
-  bytes_push sql <span class="s">"update \"</span>issues\<span class="s">" set \"</span>project\<span class="s">" = $1, \"</span>title\<span class="s">" = $2, \"</span>status\<span class="s">" = $3, \"</span>priority\<span class="s">" = $4 where \"</span>key\<span class="s">" = $5"</span>
-  <span class="k">return</span> (_one db sql ps <span class="s">"issues: no row with this key to save"</span>)</code></pre></figure>
+  sql = bytes_new 50
+  bytes_push sql "update \"projects\" set \"name\" = $1 where \"key\" = $2"
+  <span class="k">return</span> (_one db sql ps "projects: no row with this key to save")</code></pre></figure>
 <p>The struct’s name is the singular of the table’s. When the guess is wrong, name it yourself with <code>table issues as Issue</code>.</p>
 <p>The same declaration always produces the same files, so you can commit them and read the differences in review. <code>primegen</code> stops with the file, the line and the reason if it meets an unknown type or a name that UltraLang or Postgres keeps for itself. It won’t overwrite a file it didn’t write.</p>
 </section>

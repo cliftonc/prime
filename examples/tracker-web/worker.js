@@ -3,6 +3,7 @@
 import { run } from './wasi.js'
 
 let db, tracker, keeps = false
+let where = 'download'   // how far starting has got, for saying what failed
 const text = new TextEncoder()
 
 // ---- Starting ----
@@ -45,12 +46,30 @@ const canKeep = () => new Promise(done => {
   } catch { done(false) }
 })
 
+// Bring the tables up to date by running the change files that primegen wrote and
+// this database hasn't had, in order. Each runs in one transaction with the note
+// that it ran, so one that fails leaves nothing behind.
+async function update(changes, sample) {
+  const { rows: [had] } = await db.query(`select to_regclass('issues') is not null as tables, to_regclass('changes_ran') is not null as notes`)
+  const ran = name => `insert into changes_ran (name) values ('${name}');`
+  const run = ({ name, sql }) => `begin;\n${sql}\n${ran(name)}\ncommit;\n`
+  const notes = 'create table changes_ran (name text primary key);'
+  // One exec, so what is stored never has the tables without the samples.
+  if (!had.tables) return db.exec(notes + changes.map(run).join('') + sample)
+  where = 'update'
+  // Before there were notes, the first file was all there was.
+  if (!had.notes) await db.exec(`begin; ${notes} ${ran(changes[0].name)} commit;`)
+  const { rows } = await db.query('select name from changes_ran')
+  const done = new Set(rows.map(r => r.name))
+  if ([...done].some(name => !changes.some(c => c.name === name))) throw new Error('it was last used by a newer version of this page')
+  for (const c of changes) if (!done.has(c.name)) await db.exec(run(c))
+}
+
 async function start() {
-  let where = 'download'
   try {
-    const [{ PGlite }, files, schema, sample] = await Promise.all([
+    const [{ PGlite }, files, changes, sample] = await Promise.all([
       import('./pglite/index.js'),
-      ...['files.json', 'schema.sql', 'sample.sql'].map(async f => {
+      ...['files.json', 'changes.json', 'sample.sql'].map(async f => {
         const r = await fetch(f)
         if (!r.ok) throw new Error(`${f} answered ${r.status}`)
         return f.endsWith('.json') ? r.json() : r.text()
@@ -65,9 +84,7 @@ async function start() {
     const known = keeps && (await indexedDB.databases()).some(d => d.name === '/pglite/prime-tracker')
     postMessage({ step: known ? 'open' : 'create' })
     db = await PGlite.create(keeps ? 'idb://prime-tracker' : 'memory://', { pgliteWasmModule, initdbWasmModule, fsBundle: data })
-    // One exec, so the stored database never has the tables without the samples.
-    const { rows } = await db.query(`select to_regclass('issues') is null as fresh`)
-    if (rows[0].fresh) await db.exec(schema + sample)
+    await update(changes, sample)
     postMessage({ ready: true, keeps })
   } catch (e) {
     console.info(e)

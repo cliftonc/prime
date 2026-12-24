@@ -5,6 +5,8 @@ table projects
 table issues
   key       int   primary
   project   int   references projects
+  parent    int   maybe references issues
   title     text
   status    int
   priority  int
+  due       time  maybe

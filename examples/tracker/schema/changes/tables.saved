@@ -1,7 +1,7 @@
 # Written by primegen. Do not edit; keep it in version control.
 # These are the tables once every change file up to this one has run.
-# after: 0001_create_tables.sql
-# from: none
+# after: 0002_change_issues.sql
+# from: 7c93f2b5c4acfecb529c8c97f120ff29081d46a09b690787bbd7fa49b8028315
 
 table projects as Project
   key int primary
@@ -10,7 +10,9 @@ table projects as Project
 table issues as Issue
   key int primary
   project int references projects
+  parent int maybe references issues
   title text
   status int
   priority int
-# check: 7c93f2b5c4acfecb529c8c97f120ff29081d46a09b690787bbd7fa49b8028315
+  due time maybe
+# check: 6f22ba49600d63160ca4717ecbb901fd244c3f73ed3a57a3ac3f834e4cd71236

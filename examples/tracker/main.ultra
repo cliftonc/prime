@@ -6,9 +6,10 @@
 #   GET  /projects/7            its issues; ?status= ?priority= ?page=
 #   POST /projects/7/issues     add an issue
 #   GET  /issues/9              edit page
-#   POST /issues/9              save title and priority
+#   POST /issues/9              save title, priority and due date
 #   POST /issues/9/move         change status, if rules.ultra agrees
 #   POST /issues/9/remove
+#   POST /issues/9/subtasks     add a sub-task
 use prime as p
 use ./schema/store as store
 use ./schema/projects as projects
@@ -20,8 +21,9 @@ use ./style
 use std/utf8
 
 # checked   1 once the database has been reached and its tables match
+# today     the start of today, UTC, once Postgres has been asked; good until then
 # try_after when to try connecting again, so a missing database is not hammered
-struct App (web, db, checked, try_after, host, port, user, dbname, css, icon, inter, oswald, plex)
+struct App (web, db, checked, today, until, try_after, host, port, user, dbname, css, icon, inter, oswald, plex)
 
 io log (what, detail:bytes) # @effects(read,write,alloc,io)
   o = bytes_new 256
@@ -67,6 +69,12 @@ io missing_or_failed (a:App) # @effects(read,write,alloc,io,trap)
   end
   return (db_failed a)
 
+io go_to_issue (a:App, k, s:Showing, note) # @effects(read,write,alloc,io,trap)
+  to = bytes_new 96
+  push_issue_path to k
+  push_query to s note
+  return (send_on a.web to)
+
 io go_to_project (a:App, k, s:Showing, note) # @effects(read,write,alloc,io,trap)
   to = bytes_new 96
   push_project_path to k
@@ -106,6 +114,74 @@ io posted_line (a:App, name, most, out:bytes) # @effects(read,write,alloc)
   raw = bytes_new 256
   form_field a.web name raw
   return (clean_line (bytes_ptr raw) (bytes_len raw) most out)
+
+# "2027-03-01", as a date field sends it, as midnight UTC. Check with time_ok:
+# a day that doesn't exist, or anything else, gives a bad time.
+io day_from (raw:bytes) # @effects(read,write,alloc)
+  whole = bytes_new 24
+  if bytes_len raw == 10
+    bytes_push whole raw
+  end
+  bytes_push whole "T00:00:00Z"
+  return (p.time_from whole)
+
+# What was typed into a form with a title, priority and due date, with the first
+# thing wrong with it in `problem`. 0 if the priority is impossible.
+io posted_draft (a:App) # @effects(read,write,alloc)
+  level = form_number a.web "level" 1 4 (0 - 1)
+  if level < 0
+    return 0
+  end
+  d:Draft = blank_draft
+  d.level = level
+  d.problem = title_problem (posted_line a "title" TITLE_MOST d.title)
+  raw = bytes_new 16
+  form_field a.web "due" raw
+  if bytes_len raw > 0
+    d.due = day_from raw
+    d.has_due = p.time_ok d.due
+    if d.has_due == 0 && d.problem == 0
+      d.problem = "Give the due date as a real day, such as 2027-03-01, or leave it empty."
+    end
+  end
+  return d
+
+io put_draft (i:issues.Issue, d:Draft) # @effects(read,write)
+  i.title = d.title
+  i.priority = d.level
+  if d.has_due
+    issues.set_due i d.due
+  else
+    issues.clear_due i
+  end
+  return 0
+
+# The start of today, UTC, if any of these unfinished issues has a due date to
+# compare with it. UltraLang has no calendar clock, so Postgres is asked, at most
+# once a minute. -1 if it couldn't say.
+io today_for (a:App, rows:vec, more:vec) # @effects(read,write,alloc,io,state,trap)
+  if (_any_due rows) == 0 && (_any_due more) == 0
+    return 0
+  end
+  if (clock_ns) < a.until
+    return a.today
+  end
+  t = p.now a.db
+  if p.ok a.db == 0
+    return (0 - 1)
+  end
+  a.today = t - t % 86400000000
+  a.until = (clock_ns) + 60000000000
+  return a.today
+
+io _any_due (rows:vec) # @effects(read)
+  for n 0 (vec_len rows)
+    i:issues.Issue = rows[n]
+    if i.has_due && i.status != 3
+      return 1
+    end
+  end
+  return 0
 
 # ---- Projects ----
 
@@ -190,7 +266,9 @@ io add_project (a:App) # @effects(read,write,alloc,io,state,trap)
   fine = projects.add t r
   for n 0 (vec_len titles)
     if fine
-      fine = add_new_issue t r.key titles[n] 2
+      d:Draft = blank_draft
+      d.title = titles[n]
+      fine = add_new_issue t r.key 0 d
     end
   end
   if fine == 0
@@ -206,27 +284,38 @@ io add_project (a:App) # @effects(read,write,alloc,io,state,trap)
 
 # ---- Issues ----
 
-# The rules say what status a new issue has.
-io add_new_issue (db, project, title:bytes, priority) # @effects(read,write,alloc,io,state)
+# The rules say what status a new issue has. `parent` is 0 or the issue that this
+# is a sub-task of.
+io add_new_issue (db, project, parent, d:Draft) # @effects(read,write,alloc,io,state)
   PUT_DOWN
   if (NEW) == 0
     return 0
   end
   i:issues.Issue = issues.fresh
   i.project = project
-  i.title = title
-  i.priority = priority
+  if parent > 0
+    issues.set_parent i parent
+  end
+  put_draft i d
   i.status = on_desk
   PUT_DOWN
   return (issues.add db i)
 
-io show_issues (a:App, k, s:Showing, status, problem, title:bytes, level) # @effects(read,write,alloc,io,state,trap)
+# Unfiltered, a page is 50 issues with all their sub-tasks beneath them. With a
+# filter it is 50 matches of either kind, and views.ultra puts a sub-task beneath
+# its parent if that is there too, or else names the parent. Either way this is
+# at most five queries, however many issues there are.
+io show_issues (a:App, k, s:Showing, status, d:Draft) # @effects(read,write,alloc,io,state,trap)
   w:Web = a.web
   r:projects.Project = projects.find a.db k
   if r == 0
     return (missing_or_failed a)
   end
   want = issues.project_is k
+  filtered = s.status > 0 || s.priority > 0
+  if filtered == 0
+    want = p.both want (issues.parent_missing)
+  end
   if s.status > 0
     want = p.both want (issues.status_is s.status)
   end
@@ -242,54 +331,110 @@ io show_issues (a:App, k, s:Showing, status, problem, title:bytes, level) # @eff
   if more
     vec_trunc rows PAGE_SIZE
   end
+  subs = issues.all a.db (p.both (issues.project_is k) (issues.parent_in (issues.keys rows)))
+  if subs == 0
+    return (db_failed a)
+  end
+  parents = vec_new 1
+  if filtered
+    parents = issues.all a.db (issues.key_in (issues.parent_keys rows))
+    if parents == 0
+      return (db_failed a)
+    end
+  end
+  today = today_for a rows subs
+  if today < 0
+    return (db_failed a)
+  end
+  l:Listing = alloc Listing
+  l.rows = rows
+  l.subs = subs
+  l.parents = parents
+  l.filtered = filtered
+  l.more = more
+  l.today = today
   note = 0
-  if problem == 0
+  if d.problem == 0
     note = query_number w "note" 0 9 0
   end
-  issues_page w.page r rows s more note problem title level
+  issues_page w.page r l s note d
   return (send_page w status 0)
 
 io add_issue (a:App, k) # @effects(read,write,alloc,io,state,trap)
   s:Showing = showing_from a 1
-  level = form_number a.web "level" 1 4 (0 - 1)
-  if s == 0 || level < 0
+  d:Draft = posted_draft a
+  if s == 0 || d == 0
     return (bad_form a)
   end
-  title = bytes_new 64
-  problem = title_problem (posted_line a "title" TITLE_MOST title)
-  if problem != 0
-    return (show_issues a k s 422 problem title level)
+  if d.problem != 0
+    return (show_issues a k s 422 d)
   end
   if projects.find a.db k == 0
     return (missing_or_failed a)
   end
-  if add_new_issue a.db k title level == 0
+  if add_new_issue a.db k 0 d == 0
     return (db_failed a)
   end
   return (go_to_project a k s 2)
 
-io show_issue (a:App, i:issues.Issue, s:Showing, status, problem) # @effects(read,write,alloc,io,state,trap)
+# `d` fills in the form for a new sub-task. `problem` is what to say at the top.
+io show_issue (a:App, i:issues.Issue, s:Showing, status, problem, d:Draft) # @effects(read,write,alloc,io,state,trap)
   w:Web = a.web
-  issue_page w.page i s problem
+  parent = 0
+  subs = vec_new 1
+  if i.has_parent
+    parent = issues.find a.db i.parent
+  else
+    subs = issues.all a.db (issues.parent_is i.key)
+  end
+  if p.ok a.db == 0
+    return (db_failed a)
+  end
+  one = vec_new 1
+  vec_push one i
+  today = today_for a one subs
+  if today < 0
+    return (db_failed a)
+  end
+  note = 0
+  if problem == 0
+    note = query_number w "note" 0 9 0
+  end
+  issue_page w.page i parent subs today s note problem d
   return (send_page w status 0)
 
 # Load the row, change it, save it.
 io edit_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,state,trap)
-  level = form_number a.web "level" 1 4 (0 - 1)
-  if level < 0
+  d:Draft = posted_draft a
+  if d == 0
     return (bad_form a)
   end
-  title = bytes_new 64
-  problem = title_problem (posted_line a "title" TITLE_MOST title)
-  i.title = title
-  i.priority = level
-  if problem != 0
-    return (show_issue a i s 422 problem)
+  put_draft i d
+  if d.problem != 0
+    return (show_issue a i s 422 d.problem (blank_draft))
   end
   if issues.save a.db i == 0
     return (gone_or_failed a i.key)
   end
   return (go_to_project a i.project s 3)
+
+# A sub-task goes in its parent's project, whatever the form says. An issue never
+# gains or loses a parent later, so one level is all there can be.
+io add_subtask (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,state,trap)
+  d:Draft = posted_draft a
+  if d == 0
+    return (bad_form a)
+  end
+  if i.has_parent
+    return (show_issue a i s 409 "A sub-task can’t have sub-tasks of its own. Nothing was added." (blank_draft))
+  end
+  if d.problem != 0
+    return (show_issue a i s 422 d.problem d)
+  end
+  if add_new_issue a.db i.project i.key d == 0
+    return (gone_or_failed a i.key)
+  end
+  return (go_to_issue a i.key s 6)
 
 # The new status is whatever rules.ultra leaves on the desk after MOVE, the
 # transition `ultra check` verifies. If MOVE refuses, nothing is saved.
@@ -300,7 +445,7 @@ io move_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,
     return (bad_form a)
   end
   if i.status != from
-    return (show_issue a i s 409 "This issue was moved since you opened the page. Here is how it stands now.")
+    return (show_issue a i s 409 "This issue was moved since you opened the page. Here is how it stands now." (blank_draft))
   end
   PUT_DOWN
   PICK_UP i.status
@@ -308,7 +453,7 @@ io move_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,
   now = on_desk
   PUT_DOWN
   if allowed == 0
-    return (show_issue a i s 409 "An issue moves one step at a time: open, doing, done. Nothing was changed.")
+    return (show_issue a i s 409 "An issue moves one step at a time: open, doing, done. Nothing was changed." (blank_draft))
   end
   i.status = now
   if issues.save a.db i == 0
@@ -316,7 +461,16 @@ io move_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,
   end
   return (go_to_project a i.project s 4)
 
+# If a sub-task is added in between, Postgres refuses to remove its parent.
 io remove_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,state,trap)
+  found = issues.page a.db (issues.parent_is i.key) (issues.by_key) 1 0
+  if found == 0
+    return (db_failed a)
+  end
+  subs:vec = found
+  if vec_len subs > 0
+    return (show_issue a i s 409 "This issue has sub-tasks. Remove them first. Nothing was changed." (blank_draft))
+  end
   if issues.remove a.db i.key == 0
     return (gone_or_failed a i.key)
   end
@@ -366,7 +520,7 @@ io on_issue (a:App, k, posted) # @effects(read,write,alloc,io,state,trap)
     return (edit_issue a i s)
   end
   if n == 2
-    return (show_issue a i s 200 0)
+    return (show_issue a i s 200 0 (blank_draft))
   end
   if n == 3 && posted
     if part_is w 2 "move"
@@ -374,6 +528,9 @@ io on_issue (a:App, k, posted) # @effects(read,write,alloc,io,state,trap)
     end
     if part_is w 2 "remove"
       return (remove_issue a i s)
+    end
+    if part_is w 2 "subtasks"
+      return (add_subtask a i s)
     end
   end
   return (not_found a)
@@ -445,7 +602,7 @@ io handle (a:App, slot) # @effects(read,write,alloc,io,state,trap)
       if s == 0
         return (bad_form a)
       end
-      return (show_issues a k s 200 0 0 2)
+      return (show_issues a k s 200 (blank_draft))
     end
     if k > 0 && n == 3 && posted && part_is w 2 "issues"
       return (add_issue a k)
@@ -494,6 +651,8 @@ io new_app (w:Web) # @effects(read,write,alloc,io)
   a.web = w
   a.db = 0
   a.checked = 0
+  a.today = 0
+  a.until = 0
   a.try_after = 0
   a.host = setting "PGHOST" "127.0.0.1"
   a.user = setting "PGUSER" "postgres"

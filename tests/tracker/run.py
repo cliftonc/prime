@@ -4,7 +4,7 @@ usage: run.py        about a minute; needs psql, Postgres tools and macOS
 Starts a throwaway Postgres on 127.0.0.1:54351 and trackers on free ports, and
 stops them all. ULTRA picks the compiler, PG_BIN the Postgres tools.
 """
-import http.client, os, pathlib, re, shutil, socket, struct, subprocess, sys, tempfile, time
+import datetime, http.client, os, pathlib, re, shutil, socket, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
@@ -101,9 +101,13 @@ def regenerate(tmp):
     code, said = run(ultra, "build", root / "tools/primegen", "-o", tmp / "primegen")
     if code:
         return False, said
-    code, said = run(tmp / "primegen", app / "schema/tables.prime", tmp / "schema")
-    names = ["issues.ultra", "projects.ultra", "store.ultra", "schema.sql", "changes/0001_create_tables.sql", "changes/tables.saved"]
-    differ = [n for n in names if code or (tmp / "schema" / n).read_text() != (app / "schema" / n).read_text()]
+    shutil.copytree(app / "schema", tmp / "schema")
+    for f in tmp.glob("schema/*.ultra"):
+        f.unlink()
+    code, said = run(tmp / "primegen", tmp / "schema/tables.prime", tmp / "schema")
+    files = lambda d: {str(f.relative_to(d)): f.read_text() for f in d.rglob("*") if f.is_file()}
+    a, b = files(app / "schema"), files(tmp / "schema")
+    differ = [n for n in sorted(a.keys() | b.keys()) if code or a.get(n) != b.get(n)]
     return not differ, said + " differ: " + ", ".join(differ)
 
 
@@ -187,7 +191,29 @@ class Tracker:
 
 
 def titles(html):
-    return re.findall(r"<li class='issue'><a href='[^']*'>(.*?)</a>", html)
+    return re.findall(r"<div class='what'><a href='[^']*'>(.*?)</a>", html)
+
+
+def beneath(html):
+    """Each issue in a list, with the titles drawn beneath it."""
+    out, inside = {}, False
+    for tag, title in re.findall(r"(<ul class='subs'|</ul>|<div class='what'><a href='[^']*'>(.*?)</a>)", html):
+        if tag.startswith("<ul"):
+            inside = True
+        elif tag == "</ul>":
+            inside = False
+        elif inside:
+            out[top].append(title)
+        else:
+            top = title
+            out[top] = []
+    return out
+
+
+def details(html, title):
+    """The words under one title in a list."""
+    after = html.split(f">{title}</a>", 1)[1].split("</div>", 1)[0]
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", after)).strip()
 
 
 def everyday(t):
@@ -296,6 +322,136 @@ def strangers(t):
     ok("still serving", t.get("/")[0] == 200)
 
 
+def due_dates(t):
+    t.post("/projects", {"name": "Dates"})
+    k = sql("select max(key) from projects")
+    add = lambda title, due: t.post(f"/projects/{k}/issues", {"title": title, "level": 2, "due": due})
+    saved = lambda title: sql(f"select coalesce(to_char(due at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US'), 'none') from issues where project = {k} and title = '{title}'")
+    good = ["2027-03-01", "2028-02-29", "2000-02-29", "0001-01-01", "9999-12-31", "1969-12-31"]
+    for d in good:
+        add(f"on {d}", d)
+    got = [saved(f"on {d}") for d in good]
+    ok("due dates are saved as midnight UTC, leap days too", got == [f"{d} 00:00:00.000000" for d in good], got)
+    page = t.get(f"/projects/{k}")[1]
+    ok("and shown as the same day", details(page, "on 2028-02-29") == "Due 29 Feb 2028" and details(page, "on 2027-03-01") == "Due 1 Mar 2027"
+       and all(f"<time datetime='{d}'>" in page for d in good), details(page, "on 2028-02-29"))
+    key = sql(f"select key from issues where title = 'on 2028-02-29'")
+    ok("and as the date field's value", "name='due' min='0001-01-01' max='9999-12-31' value='2028-02-29'" in t.get(f"/issues/{key}")[1])
+
+    bad = ["2027-02-29", "2100-02-29", "2027-04-31", "2027-13-01", "2027-00-10", "2027-01-00", "0000-01-01", "01/03/2027", "2027-3-1",
+           "20270301", "tomorrow", "2027-03-01T09:00", "2027-03-01T09:00:00Z", " 2027-03-01", "12027-03-01", "-001-01-01", "infinity", "'><b>x", "2027-03-0\0", b"\xff\xff"]
+    before = sql("select count(*) from issues")
+    got = [add("bad", d) for d in bad]
+    ok("anything that isn't a real day is refused, with the reason", all(s == 422 and "real day, such as 2027-03-01" in page and "value='bad'" in page and "<b>" not in page for s, page, _ in got),
+       [(d, s) for d, (s, _, _) in zip(bad, got) if s != 422])
+    s, page, _ = t.post(f"/issues/{key}", {"title": "New title", "level": 3, "due": "2027-02-29"})
+    ok("on the edit form too, and nothing is changed", s == 422 and "real day" in page and "New title" in page and saved("on 2028-02-29").startswith("2028-02-29") and sql("select count(*) from issues") == before, s)
+    t.post(f"/issues/{key}", {"title": "Changed", "level": 2, "due": "2027-05-06"})
+    ok("a due date can be changed", saved("Changed").startswith("2027-05-06"), saved("Changed"))
+    t.post(f"/issues/{key}/move", {"from": 1, "to": 2})
+    ok("moving an issue keeps it", saved("Changed").startswith("2027-05-06"), saved("Changed"))
+    t.post(f"/issues/{key}", {"title": "Changed", "level": 2, "due": ""})
+    ok("and cleared", saved("Changed") == "none" and details(t.get(f"/projects/{k}")[1], "Changed") == "")
+
+    sql(f"update issues set status = 3 where title = 'on 1969-12-31'")
+    today = datetime.date.fromisoformat(sql("select (now() at time zone 'UTC')::date"))
+    for word, days in (("yesterday", -1), ("today", 0), ("tomorrow", 1)):
+        add(word, (today + datetime.timedelta(days)).isoformat())
+    page = t.get(f"/projects/{k}")[1]
+    said = {x: details(page, x).split()[0] for x in ("yesterday", "today", "tomorrow", "on 1969-12-31")}
+    ok("overdue starts the day after, and never for finished issues", said == {"yesterday": "Overdue:", "today": "Due", "tomorrow": "Due", "on 1969-12-31": "Due"}, said)
+
+
+def subtasks(t):
+    nasty = "<script>alert('x')</script> \"sub\" & 'task'"
+    safe = "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt; &quot;sub&quot; &amp; &#39;task&#39;"
+    t.post("/projects", {"name": "Parts", "issues": "Whole\nAlone"})
+    t.post("/projects", {"name": "Other parts", "issues": "Elsewhere"})
+    here, there = sql("select max(key) - 1 || ',' || max(key) from projects").split(",")
+    key = lambda title: sql("select key from issues where title = '%s'" % title.replace("'", "''"))
+    whole, alone, other = key("Whole"), key("Alone"), key("Elsewhere")
+    s, _, h = t.post(f"/issues/{whole}/subtasks", {"title": nasty, "level": 4, "due": "2028-02-29", "status": 1, "priority": 0, "page": 1})
+    sub = key(nasty)
+    ok("add a sub-task", s == 303 and h["Location"] == f"/issues/{whole}?status=1&note=6" and "Sub-task added." in t.get(h["Location"])[1], (s, h["Location"]))
+    ok("psql: its parent, project, status and own priority and date", sql(f"select project, parent, status, priority, (due at time zone 'UTC')::date from issues where key = {sub}") == f"{here}|{whole}|1|4|2028-02-29")
+    for title in ("Second", "Third"):
+        t.post(f"/issues/{whole}/subtasks", {"title": title, "level": 1})
+    for a, b in ((1, 2), (2, 3)):
+        s, _, _ = t.post(f"/issues/{key('Second')}/move", {"from": a, "to": b})
+    s2, _, _ = t.post(f"/issues/{key('Third')}/move", {"from": 1, "to": 3})
+    ok("the same status rules apply to them", s == 303 and s2 == 409)
+
+    page = t.get(f"/projects/{here}")[1]
+    ok("listed beneath their parent, in the order added", beneath(page) == {"Whole": [safe, "Second", "Third"], "Alone": []}, beneath(page))
+    ok("with progress on the parent", details(page, "Whole") == "1 of 3 done" and "1 of 3 done" in t.get(f"/issues/{whole}")[1], details(page, "Whole"))
+    page = t.get(f"/projects/{here}?priority=4")[1]
+    ok("a filter that finds only the sub-task names its parent", beneath(page) == {safe: []} and details(page, safe).startswith("Part of Whole Due 29 Feb 2028"), page)
+    page = t.get(f"/projects/{here}?status=1")[1]
+    ok("one that finds both keeps them together, and still counts them all", beneath(page) == {"Whole": [safe, "Third"], "Alone": []} and details(page, "Whole") == "1 of 3 done", beneath(page))
+    t.post(f"/issues/{whole}", {"title": nasty + "!", "level": 2})
+    pages = [t.get(p)[1] for p in (f"/projects/{here}?priority=4", f"/issues/{sub}", f"/issues/{whole}", f"/projects/{here}")]
+    ok("markup in either title is text on every page", all(safe in x and "<script" not in x for x in pages) and f"Part of <a href='/issues/{whole}?priority=4'>{safe}!</a>" in pages[0])
+
+    before = sql("select count(*) from issues")
+    s, page, _ = t.post(f"/issues/{sub}/subtasks", {"title": "Too deep", "level": 1})
+    ok("a sub-task of a sub-task is refused", s == 409 and "can’t have sub-tasks" in page and "/subtasks'" not in t.get(f"/issues/{sub}")[1], s)
+    bad = [t.post(f"/issues/{whole}/subtasks", {"title": "x", "level": 1, **f})[0] for f in ({"title": " "}, {"title": "x" * 201}, {"due": "2027-02-29"}, {"level": 9}, {"level": ""})]
+    ok("so are bad titles, dates and priorities", bad == [422, 422, 422, 400, 400], bad)
+    ok("and a missing parent", t.post("/issues/99999/subtasks", {"title": "x", "level": 1})[0] == 404)
+    s, _, _ = t.post(f"/issues/{whole}/subtasks", {"title": "x", "level": 1}, {"Origin": "http://evil.example"})
+    ok("and another site", s == 403 and t.get(f"/issues/{whole}/subtasks")[0] == 404 and sql("select count(*) from issues") == before)
+    # The parent is in the address and its project comes from the database, so a form can't mix two projects.
+    t.post(f"/projects/{there}/issues", {"title": "Mixed up", "level": 1, "parent": whole})
+    t.post(f"/issues/{other}/subtasks", {"title": "Also mixed", "level": 1, "project": here, "parent": whole})
+    t.post(f"/issues/{sub}", {"title": nasty, "level": 4, "due": "2028-02-29", "project": there, "parent": other})
+    ok("no form can put a sub-task in another project than its parent", sql("select count(*) from issues i join issues p on p.key = i.parent where p.project <> i.project or p.parent is not null") == "0"
+       and sql(f"select coalesce(parent, 0) from issues where title = 'Mixed up'") == "0" and sql(f"select parent from issues where key = {sub}") == whole)
+
+    s, page, _ = t.post(f"/issues/{whole}/remove", {})
+    ok("an issue with sub-tasks can't be removed", s == 409 and "Remove them first" in page and key(nasty + "!") == whole and f"/issues/{whole}/remove'" not in page, s)
+    for title in (nasty, "Second", "Third"):
+        t.post(f"/issues/{key(title)}/remove", {})
+    ok("until they are gone", t.post(f"/issues/{whole}/remove", {})[0] == 303 and key(nasty + "!") == "")
+
+    # Everything a page needs, asked for in a fixed number of queries.
+    sql(f"""insert into issues (project, title, status, priority, due) select {there}, 'top ' || g, 1, 4, now() from generate_series(1, 60) g;
+           insert into issues (project, parent, title, status, priority, due) select {there}, i.key, 'sub ' || g, 1 + g % 3, 1, now() from issues i, generate_series(1, 4) g where i.title like 'top %'""")
+    small, large = queries(t, f"/projects/{here}?status=1"), queries(t, f"/projects/{there}?status=1")
+    ok("240 sub-tasks take as many queries as none", small <= large <= 5, (small, large))
+    page = t.get(f"/projects/{there}")[1]
+    ok("a page is 50 issues and all of their sub-tasks", len(beneath(page)) == 50 and len(titles(page)) == 250 and ">Next<" in page, (len(beneath(page)), len(titles(page))))
+    sql(f"delete from issues where project = {there} and parent is not null; delete from issues where project = {there}")
+
+
+def queries(t, path):
+    log = t.db_log.read_text
+    sql("alter system set log_statement = 'all'")
+    sql("select pg_reload_conf()")
+    time.sleep(0.2)
+    before = log().count("execute <unnamed>: ")
+    assert t.get(path)[0] == 200
+    n = log().count("execute <unnamed>: ") - before
+    sql("alter system reset log_statement")
+    sql("select pg_reload_conf()")
+    return n
+
+
+def upgrade(tmp):
+    """A database made before due dates and sub-tasks, brought up to date."""
+    at = {**env, "PGHOST": "127.0.0.1", "PGPORT": str(PG), "PGUSER": "prime", "PGDATABASE": "older"}
+    ask = lambda *cmd: subprocess.run([str(c) for c in cmd], capture_output=True, text=True, env=at)
+    sql("create database older")
+    first = tmp / "first"
+    first.mkdir()
+    (first / "tables.prime").write_text("\n".join(x for x in (app / "schema/tables.prime").read_text().split("\n") if "maybe" not in x))
+    ask(tmp / "primegen", first / "tables.prime", first)
+    ask(psql_tool, "-qf", first / "schema.sql", "-c", "insert into projects (name) values ('Old'); insert into issues (project, title, status, priority) values (1, 'Kept', 2, 3)")
+    ask(tmp / "primegen", "adopt", first)
+    done = ask(tmp / "primegen", "apply", app / "schema")
+    row = ask(psql_tool, "-XAtc", "select title, status, priority, parent is null, due is null from issues").stdout.strip()
+    ok("primegen brings an older database up to date and keeps its issues", done.returncode == 0 and "the tables match" in done.stdout and row == "Kept|2|3|t|t", (done.stdout, done.stderr, row))
+
+
 def database_trouble(t):
     leaks = lambda page: [w for w in ("boom", "relation", "constraint", "54351", "ERROR", "connect") if w in page]
     sql("""create function boom() returns trigger language plpgsql as $$ begin
@@ -382,6 +538,10 @@ def main(tmp):
             everyday(t)
             hostile_text(t)
             strangers(t)
+            t.db_log = db / "server.log"
+            due_dates(t)
+            subtasks(t)
+            upgrade(tmp)
             database_trouble(t)
             missing.result()
 

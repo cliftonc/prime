@@ -44,6 +44,10 @@ function start() {
   worker.onmessage = async ({ data }) => {
     if (data.step) return progress(data)
     if (data.failed === 'download') return failed('The download didn’t finish', `${data.why}. Nothing was changed. Check your connection, then try again.`)
+    if (data.failed === 'update') {
+      $('reset').hidden = false
+      return failed('Your saved issues couldn’t be updated', `This is a newer version of the tracker, and changing your database to match didn’t work: ${data.why}. Your issues are still stored. Try again, or use Start over to delete them and begin with the samples.`)
+    }
     if (data.failed) {
       $('reset').hidden = false
       return failed('The database didn’t start', `${data.why}. Try again, or use Start over to replace it with a new one.`)

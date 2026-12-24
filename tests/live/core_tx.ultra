@@ -182,3 +182,20 @@ test unknown_users_and_databases
   y = p.connect "localhost" port "prime" "missing"
   assert (live_says y "SQLSTATE 3D000")
 end
+
+# Between two times from the server itself, inside a transaction and outside.
+test now_is_the_servers_clock
+  db = live_open
+  ask = "select (extract(epoch from clock_timestamp()) * 1000000)::bigint"
+  before = p.cell_int (live_run db ask) 0 0
+  outside = p.now db
+  t = p.begin db
+  inside = p.now t
+  p.rollback t
+  after = p.cell_int (live_run db ask) 0 0
+  assert (before > 1700000000000000)
+  assert (before <= outside && outside <= inside && inside <= after)
+  p.close db
+  assert_eq (p.now db) 0
+  assert_eq (p.ok db) 0
+end

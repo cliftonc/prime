@@ -536,6 +536,15 @@ io times_fit (db:Db, r, i, what) # @effects(read,write,alloc)
   end
   return 1
 
+# The time now, which only Postgres knows: UltraLang has no calendar clock. 0 if
+# it couldn't be asked, with the reason in error.
+io now (db:Db) # @effects(read,write,alloc,io,state)
+  r = exec db (sq.lit "select encode(timestamptz_send(clock_timestamp()), 'hex')") (vec_new 1)
+  if r == 0
+    return 0
+  end
+  return (rw.cell_time r 0 0)
+
 # Microseconds since 1970 as "2026-12-24T06:31:35.000000Z", and back. Text that
 # isn't a time gives a number for which time_ok is 0.
 io time_text (t) # @effects(read,write,alloc)

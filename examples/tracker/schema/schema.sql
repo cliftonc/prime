@@ -11,9 +11,11 @@ create table "projects" (
 create table "issues" (
   "key" bigint not null generated always as identity primary key,
   "project" bigint not null references "projects" ("key"),
+  "parent" bigint references "issues" ("key"),
   "title" text not null,
   "status" bigint not null,
-  "priority" bigint not null
+  "priority" bigint not null,
+  "due" timestamptz
 );
 
 commit;

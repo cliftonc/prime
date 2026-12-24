@@ -79,9 +79,10 @@ undated = issues.all db (issues.due_missing)</code></pre></figure>
 <section class="flow" aria-labelledby="times"><h2 id="times">Times</h2>
 <p>A <code>time</code> is a number: microseconds since the start of 1970, in UTC. Postgres stores it as a proper timestamp, and prime reads it back exactly, whatever the server’s time zone.</p>
 <dl class="api"><div><dt>p.time_from text:bytes <i>-&gt; time</i></dt><dd>Reads text such as <code>2027-03-01T09:00:00Z</code>. It needs a time and a zone, because a date alone doesn’t say which moment you mean.</dd></div>
+<div><dt>p.now db <i>-&gt; time</i></dt><dd>The current time. UltraLang has no calendar clock, so this asks Postgres, and gives 0 if it can’t.</dd></div>
 <div><dt>p.time_ok t <i>-&gt; 1/0</i></dt><dd>0 if <code>time_from</code> couldn’t read the text.</dd></div>
 <div><dt>p.time_text t <i>-&gt; bytes</i></dt><dd>The time as text, always in UTC.</dd></div></dl>
-<p>UltraLang has no calendar clock, so prime can’t tell you the current time. A time of infinity, or one after the year 294247, is an error for the whole query.</p>
+<p>A time of infinity, or one after the year 294247, is an error for the whole query.</p>
 </section>
 <section class="flow" aria-labelledby="related-rows"><h2 id="related-rows">Related rows</h2>
 <p>Load one table, then everything that belongs to it, in two queries however many rows there are.</p>

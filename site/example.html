@@ -28,10 +28,11 @@
 <main id="content" tabindex="-1">
 <section><p class="label">Example and limits</p><h1>An issue tracker, and the edges</h1><p class="lead">The example is a web app in one native binary. It keeps projects and their issues in Postgres, and all of its queries go through prime.</p></section>
 <section class="flow" aria-labelledby="the-tracker"><h2 id="the-tracker">The tracker</h2>
-<p>You can add projects and issues, edit an issue, move it along, remove it, and filter by status and priority. A project and its first issues are saved in one transaction, so you get all of them or none.</p>
+<p>You can add projects and issues, give an issue a due date, split it into sub-tasks, move it along, and filter by status and priority. A project and its first issues are saved in one transaction, so you get all of them or none.</p>
+<p>Sub-tasks and due dates came later. They are two lines in the declaration, <code>parent int maybe references issues</code> and <code>due time maybe</code>, and <code>primegen</code> wrote the SQL that <a href="changes.html">changed the tables</a>. If you tried an earlier version of the live demo, that SQL runs on the issues stored in your browser.</p>
 <p><a href="tracker/">Try it in your browser</a>. This is the same tracker and the same prime, compiled to WebAssembly, with <a href="https://pglite.dev">PGlite</a> as its Postgres. The first visit downloads about 6 MB. Your issues stay in your browser and nothing is sent to a server.</p>
-<figure class="shot"><a href="assets/tracker-desktop.webp"><img src="assets/tracker-desktop.webp" width="1440" height="953" alt="A project page listing eight issues with their priority, status and buttons to move them, beside a form for adding an issue." loading="lazy"></a><figcaption>One project, with the issues sorted by priority.</figcaption></figure>
-<figure class="shot narrow"><a href="assets/tracker-phone.webp"><img src="assets/tracker-phone.webp" width="780" height="2182" alt="The same project on a phone, showing two issues." loading="lazy"></a><figcaption>The same project on a phone, filtered to open issues with high priority.</figcaption></figure>
+<figure class="shot"><a href="assets/tracker-desktop.webp"><img src="assets/tracker-desktop.webp" width="1440" height="1421" alt="A project page listing eight issues, two of them with sub-tasks indented beneath. One issue is marked overdue. A form for adding an issue has a due date." loading="lazy"></a><figcaption>One project, with sub-tasks beneath their issues.</figcaption></figure>
+<figure class="shot narrow"><a href="assets/tracker-phone.webp"><img src="assets/tracker-phone.webp" width="780" height="3396" alt="Another project on a phone, showing three issues and two sub-tasks." loading="lazy"></a><figcaption>Another project on a phone.</figcaption></figure>
 </section>
 <section class="flow" aria-labelledby="run-the-tracker"><h2 id="run-the-tracker">Run the tracker</h2>
 <p>From the prime folder, create a database with some sample issues. Change <code>me</code> to your Postgres user.</p>
@@ -73,7 +74,6 @@
 <div><dt>Host names</dt><dd>One host, given as an IPv4 address or <code>localhost</code>. Other names aren’t looked up. A host of <code>fd:N</code> uses a descriptor that is already connected, which is how the browser demo reaches PGlite.</dd></div>
 <div><dt>Passwords</dt><dd>SCRAM-SHA-256 only, in printable ASCII. In WebAssembly prime has no safe source of random numbers, so it refuses to log in with one.</dd></div>
 <div><dt>Slow connections</dt><dd>The time limit covers queries and logging in. Reaching a host that never answers can still hang.</dd></div>
-<div><dt>Current time</dt><dd>UltraLang has no calendar clock. Ask Postgres for <code>now()</code>.</dd></div>
 <div><dt>Large values</dt><dd>A message to or from Postgres can be at most 16 MB.</dd></div>
 <div><dt>Other systems</dt><dd>Tested on a Mac with an Apple chip, and as WebAssembly in Chrome, with the UltraLang build described on the <a href="index.html#set-up-prime">Start page</a>.</dd></div></dl>
 </section>

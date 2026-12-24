@@ -1,6 +1,7 @@
 # The pages. Every function adds HTML to `o`. Text that a person typed goes
 # through html_escape and nothing else, which is safe both between tags and
 # inside a quoted attribute.
+use prime as p
 use web/html
 use ./rules
 use ./schema/projects as projects
@@ -19,6 +20,27 @@ io showing (status, priority, page) # @effects(write,alloc)
   s.priority = priority
   s.page = page
   return s
+
+# A title, priority and due date on their way into or out of a form. `problem` is
+# what is wrong with them, or 0.
+struct Draft (title, level, due, has_due, problem)
+
+io blank_draft () # @effects(write,alloc)
+  d:Draft = alloc Draft
+  d.title = bytes_new 64
+  d.level = 2
+  d.due = 0
+  d.has_due = 0
+  d.problem = 0
+  return d
+
+# One page of a project's issues.
+#   rows      what the filters found: without any, only issues that have no parent
+#   subs      every sub-task of those rows, for counting how many are done
+#   parents   with filters, the parent of each sub-task in rows
+#   filtered  1 if there is a filter
+#   today     the start of today, UTC
+struct Listing (rows, subs, parents, filtered, more, today)
 
 io _status_name (s) # @effects(read)
   match s
@@ -80,6 +102,7 @@ io _notice (o:bytes, note) # @effects(read,write,alloc)
     3 => said = "Issue saved."
     4 => said = "Issue moved."
     5 => said = "Issue removed."
+    6 => said = "Sub-task added."
     _ => said = 0
   end
   if said != 0
@@ -267,6 +290,165 @@ io _moves (o:bytes, i:issues.Issue, s:Showing) # @effects(read,write,alloc,state
   html_push o "</div>"
   return 0
 
+io _month_name (m) # @effects(read)
+  match m
+    1 => return "Jan"
+    2 => return "Feb"
+    3 => return "Mar"
+    4 => return "Apr"
+    5 => return "May"
+    6 => return "Jun"
+    7 => return "Jul"
+    8 => return "Aug"
+    9 => return "Sep"
+    10 => return "Oct"
+    11 => return "Nov"
+    _ => return "Dec"
+  end
+  return "Dec"
+
+# The day of a time, UTC, as a date field wants it: "2027-03-01".
+io _day (t) # @effects(read,write,alloc)
+  o = bytes_new 16
+  whole:bytes = p.time_text t
+  bytes_push o (bytes_ptr whole) (mem_find_u8 (bytes_ptr whole) (bytes_len whole) 'T')
+  return o
+
+# "Due 1 Mar 2027", or "Overdue: 1 Mar 2027" once that day is over, unless the
+# issue is done.
+io _due (o:bytes, i:issues.Issue, today) # @effects(read,write,alloc)
+  day:bytes = _day i.due
+  n = bytes_len day
+  if i.status != 3 && i.due < today
+    html_push o "<span class='late'>Overdue: "
+  else
+    html_push o "<span>Due "
+  end
+  html_push o "<time datetime='"
+  bytes_push o day
+  html_push o "'>"
+  _number o (parse_i64 ((bytes_ptr day) + n - 2) 2)
+  bytes_push_u8 o ' '
+  html_push o (_month_name (parse_i64 ((bytes_ptr day) + n - 5) 2))
+  bytes_push_u8 o ' '
+  bytes_push o (bytes_ptr day) (n - 6)
+  html_push o "</time></span>"
+  return 0
+
+# "1 of 3 done"
+io _progress (o:bytes, subs:vec) # @effects(read,write,alloc)
+  done = 0
+  for n 0 (vec_len subs)
+    i:issues.Issue = subs[n]
+    if i.status == 3
+      done += 1
+    end
+  end
+  html_push o "<span>"
+  _number o done
+  html_push o " of "
+  _number o (vec_len subs)
+  html_push o " done</span>"
+  return 0
+
+# The line under a title. `subs` are the issue's own sub-tasks, and `parent` is 0
+# unless the parent needs naming.
+io _details (o:bytes, i:issues.Issue, subs:vec, parent:issues.Issue, today, s:Showing) # @effects(read,write,alloc)
+  if parent == 0 && i.has_due == 0 && vec_len subs == 0
+    return 0
+  end
+  html_push o "<p class='meta'>"
+  if parent != 0
+    html_push o "<span>Part of <a href='"
+    push_issue_path o parent.key
+    push_query o s 0
+    html_push o "'>"
+    html_escape o parent.title
+    html_push o "</a></span>"
+  end
+  if i.has_due
+    _due o i today
+  end
+  if vec_len subs > 0
+    _progress o subs
+  end
+  html_push o "</p>"
+  return 0
+
+# An issue in a list. The move buttons are left out if `still`.
+io _issue (o:bytes, i:issues.Issue, subs:vec, parent, today, s:Showing, still) # @effects(read,write,alloc,state)
+  html_push o "<div class='issue'><div class='what'><a href='"
+  push_issue_path o i.key
+  push_query o s 0
+  html_push o "'>"
+  html_escape o i.title
+  html_push o "</a>"
+  _details o i subs parent today s
+  html_push o "</div>"
+  _tag o "p" i.priority (_priority_name i.priority)
+  _tag o "s" i.status (_status_name i.status)
+  if still == 0
+    _moves o i s
+  end
+  html_push o "</div>"
+  return 0
+
+io _with_key (rows:vec, k) # @effects(read)
+  for n 0 (vec_len rows)
+    i:issues.Issue = rows[n]
+    if i.key == k
+      return i
+    end
+  end
+  return 0
+
+io _rows (o:bytes, l:Listing, s:Showing) # @effects(read,write,alloc,state)
+  rows:vec = l.rows
+  none = vec_new 1
+  html_push o "<ul class='rows'>"
+  for n 0 (vec_len rows)
+    i:issues.Issue = rows[n]
+    # A sub-task whose parent is here too is drawn beneath it, not on its own.
+    if i.has_parent == 0 || (_with_key rows i.parent) == 0
+      subs:vec = issues.with_parent l.subs i.key
+      html_push o "<li>"
+      parent = 0
+      if i.has_parent
+        parent = _with_key l.parents i.parent
+      end
+      _issue o i subs parent l.today s 0
+      beneath:vec = subs
+      if l.filtered
+        beneath = issues.with_parent rows i.key
+      end
+      if vec_len beneath > 0
+        html_push o "<ul class='subs' aria-label='Sub-tasks'>"
+        for m 0 (vec_len beneath)
+          html_push o "<li>"
+          _issue o beneath[m] none 0 l.today s 0
+          html_push o "</li>"
+        end
+        html_push o "</ul>"
+      end
+      html_push o "</li>"
+    end
+  end
+  html_push o "</ul>"
+  return 0
+
+# The fields that every issue form has.
+io _fields (o:bytes, d:Draft) # @effects(read,write,alloc)
+  html_push o "<label>Title<input name='title' required maxlength='200' autocomplete='off' value='"
+  html_escape o d.title
+  html_push o "'></label>"
+  _priority_choice o d.level
+  html_push o "<label>Due date<input type='date' name='due' min='0001-01-01' max='9999-12-31' value='"
+  if d.has_due
+    bytes_push o (_day d.due)
+  end
+  html_push o "'></label>"
+  return 0
+
 io _priority_choice (o:bytes, chosen) # @effects(read,write,alloc)
   html_push o "<label>Priority<select name='level'>"
   for n 1 5
@@ -283,17 +465,18 @@ io _priority_choice (o:bytes, chosen) # @effects(read,write,alloc)
   html_push o "</select></label>"
   return 0
 
-io issues_page (o:bytes, r:projects.Project, rows:vec, s:Showing, more, note, problem, title:bytes, level) # @effects(read,write,alloc,state)
+io issues_page (o:bytes, r:projects.Project, l:Listing, s:Showing, note, d:Draft) # @effects(read,write,alloc,state)
+  rows:vec = l.rows
   _top o r.name
   html_push o "<a class='up' href='/'>All projects</a><h1>"
   html_escape o r.name
   html_push o "</h1>"
   _notice o note
-  _complaint o problem
+  _complaint o d.problem
   html_push o "<div class='split'><section aria-label='Issues'>"
   _filters o r.key s
   if vec_len rows == 0
-    if s.status == 0 && s.priority == 0 && s.page <= 1
+    if l.filtered == 0 && s.page <= 1
       html_push o "<p class='none'><strong>No issues yet.</strong>Add the first one.</p>"
     else
       html_push o "<p class='none'><strong>No issues match.</strong><a href='"
@@ -301,60 +484,83 @@ io issues_page (o:bytes, r:projects.Project, rows:vec, s:Showing, more, note, pr
       html_push o "'>Show every issue</a></p>"
     end
   else
-    html_push o "<ul class='rows'>"
-    for n 0 (vec_len rows)
-      i:issues.Issue = rows[n]
-      html_push o "<li class='issue'><a href='"
-      push_issue_path o i.key
-      push_query o s 0
-      html_push o "'>"
-      html_escape o i.title
-      html_push o "</a>"
-      _tag o "p" i.priority (_priority_name i.priority)
-      _tag o "s" i.status (_status_name i.status)
-      _moves o i s
-      html_push o "</li>"
-    end
-    html_push o "</ul>"
+    _rows o l s
   end
-  _pages o "" r.key s more
+  _pages o "" r.key s l.more
   html_push o "</section><form class='box' method='post' action='"
   push_project_path o r.key
   html_push o "/issues'><h2>Add an issue</h2>"
   _keep_showing o s
-  html_push o "<label>Title<input name='title' required maxlength='200' autocomplete='off' value='"
-  html_escape o title
-  html_push o "'></label>"
-  _priority_choice o level
+  _fields o d
   html_push o "<button class='primary'>Add issue</button></form></div>"
   return (_end o)
 
 # ---- One issue ----
 
-io issue_page (o:bytes, i:issues.Issue, s:Showing, problem) # @effects(read,write,alloc,state)
+# `parent` is 0 unless this is a sub-task, and `d` is for a new sub-task.
+io issue_page (o:bytes, i:issues.Issue, parent:issues.Issue, subs:vec, today, s:Showing, note, problem, d:Draft) # @effects(read,write,alloc,state)
   _top o i.title
   html_push o "<a class='up' href='"
   push_project_path o i.project
   push_query o s 0
-  html_push o "'>Back to issues</a><h1>Edit issue</h1>"
+  if parent != 0
+    html_push o "'>Back to issues</a><h1>Edit sub-task</h1>"
+  else
+    html_push o "'>Back to issues</a><h1>Edit issue</h1>"
+  end
+  _details o i (vec_new 1) parent today s
+  _notice o note
   _complaint o problem
-  html_push o "<div class='split'><form class='box' method='post' action='"
+  html_push o "<div class='split'><div class='side'><form class='box' method='post' action='"
   push_issue_path o i.key
   html_push o "'>"
   _keep_showing o s
-  html_push o "<label>Title<input name='title' required maxlength='200' autocomplete='off' value='"
-  html_escape o i.title
-  html_push o "'></label>"
-  _priority_choice o i.priority
-  html_push o "<div><button class='primary'>Save changes</button></div></form><div class='side'><section class='panel'><h2>Status</h2>"
+  now:Draft = blank_draft
+  now.title = i.title
+  now.level = i.priority
+  now.due = i.due
+  now.has_due = i.has_due
+  _fields o now
+  html_push o "<div><button class='primary'>Save changes</button></div></form>"
+  if i.has_parent == 0
+    _subtasks o i subs today s d
+  end
+  html_push o "</div><div class='side'><section class='panel'><h2>Status</h2>"
   _tag o "s" i.status (_status_name i.status)
   _moves o i s
-  html_push o "</section><section class='panel'><h2>Remove</h2><details><summary>Remove this issue</summary><form method='post' action='"
-  push_issue_path o i.key
-  html_push o "/remove'>"
-  _keep_showing o s
-  html_push o "<p>This can’t be undone.</p><button class='danger'>Remove it</button></form></details></section></div></div>"
+  html_push o "</section><section class='panel'><h2>Remove</h2>"
+  if vec_len subs > 0
+    html_push o "<p>Remove its sub-tasks first.</p>"
+  else
+    html_push o "<details><summary>Remove this issue</summary><form method='post' action='"
+    push_issue_path o i.key
+    html_push o "/remove'>"
+    _keep_showing o s
+    html_push o "<p>This can’t be undone.</p><button class='danger'>Remove it</button></form></details>"
+  end
+  html_push o "</section></div></div>"
   return (_end o)
+
+io _subtasks (o:bytes, i:issues.Issue, subs:vec, today, s:Showing, d:Draft) # @effects(read,write,alloc,state)
+  html_push o "<section aria-labelledby='subtasks'><h2 id='subtasks'>Sub-tasks</h2>"
+  if vec_len subs > 0
+    html_push o "<p class='meta'>"
+    _progress o subs
+    html_push o "</p><ul class='rows still'>"
+    for n 0 (vec_len subs)
+      html_push o "<li>"
+      _issue o subs[n] (vec_new 1) 0 today s 1
+      html_push o "</li>"
+    end
+    html_push o "</ul>"
+  end
+  html_push o "<form class='box' method='post' action='"
+  push_issue_path o i.key
+  html_push o "/subtasks'><h3>Add a sub-task</h3>"
+  _keep_showing o s
+  _fields o d
+  html_push o "<div><button>Add sub-task</button></div></form></section>"
+  return 0
 
 # ---- Everything else ----
 

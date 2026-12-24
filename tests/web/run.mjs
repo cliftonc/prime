@@ -4,13 +4,15 @@
 //
 // Builds the static folder, serves it from a subfolder of a plain web server,
 // and drives it with real clicks and keys in its own headless Chrome with a
-// temporary profile. Needs Node 22 and Chrome; CHROME names another binary.
-import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+// temporary profile. Needs Node 22 and Chrome; CHROME names another binary. Also
+// builds the first published version from git, to test bringing its data along.
+import { execFile, spawn } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, normalize } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { gunzipSync } from 'node:zlib'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -26,14 +28,15 @@ const ok = (what, good, detail = '') => {
 const nap = ms => new Promise(r => setTimeout(r, ms))
 
 // ---- A plain static server ----
-// `odd` lets a test stand in for a slow or broken host.
+// `odd` lets a test stand in for a slow or broken host, and `folder` for one
+// that publishes another version at the same address.
 const kinds = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.sql': 'text/plain', '.gz': 'application/gzip' }
 function serve(odd = () => {}) {
-  const seen = []
+  const seen = [], host = { folder: site, seen }
   const server = createServer((q, a) => {
     const path = new URL(q.url, 'http://x').pathname
     const name = normalize(path.replace(/^\/demo\//, '') || 'index.html')
-    const file = join(site, name)
+    const file = join(host.folder, name)
     seen.push(`${q.method} ${path}`)
     if (odd(name, a, file)) return
     if (!path.startsWith('/demo/') || name.startsWith('..') || !existsSync(file) || !statSync(file).isFile()) {
@@ -42,7 +45,7 @@ function serve(odd = () => {}) {
     }
     a.writeHead(200, { 'Content-Type': kinds[extname(name)] ?? 'text/plain' }).end(readFileSync(file))
   })
-  return new Promise(r => server.listen(0, '127.0.0.1', () => r({ server, seen, url: `http://127.0.0.1:${server.address().port}/demo/` })))
+  return new Promise(r => server.listen(0, '127.0.0.1', () => r(Object.assign(host, { server, url: `http://127.0.0.1:${server.address().port}/demo/` }))))
 }
 
 // ---- Chrome ----
@@ -114,7 +117,7 @@ class Tab {
   }
   ready() { return this.until('the tracker', `return !document.getElementById('app').hidden && !!doc.querySelector('main')`) }
   text() { return this.run(`return doc.body.innerText`) }
-  titles() { return this.run(`return [...doc.querySelectorAll('.issue > a')].map(a => a.textContent)`) }
+  titles() { return this.run(`return [...doc.querySelectorAll('.what > a')].map(a => a.textContent)`) }
   // A real click in the middle of the element, in the frame or the page around it.
   async click(find, how = {}) {
     const [x, y] = await this.run(`
@@ -190,14 +193,14 @@ async function everyday(host) {
 
   await t.click(link('Doing'))
   await t.until('the filter', `return location.hash === '#/projects/1?status=2' && doc.querySelector('[aria-current]').textContent === 'Doing'`)
-  ok('filter by status', (await t.titles()).sort().join() === 'Check both pumps,Show last watering time on the display,Valve 3 stays open after a power cut', await t.titles())
+  ok('filter by status', (await t.titles()).sort().join() === 'Check both pumps,Close every valve when power returns,Show last watering time on the display,Valve 3 stays open after a power cut', await t.titles())
   await t.click(link('Urgent'))
   await t.until('both filters', `return location.hash === '#/projects/1?status=2&priority=4' && doc.querySelectorAll('[aria-current]')[1].textContent === 'Urgent'`)
-  ok('and by priority too', (await t.titles()).sort().join() === 'Check both pumps,Valve 3 stays open after a power cut', await t.titles())
+  ok('and by priority too', (await t.titles()).sort().join() === 'Check both pumps,Close every valve when power returns,Valve 3 stays open after a power cut', await t.titles())
   await t.run('history.back()')
-  await t.until('back', `return location.hash === '#/projects/1?status=2' && doc.querySelectorAll('.issue').length === 3`)
+  await t.until('back', `return location.hash === '#/projects/1?status=2' && doc.querySelectorAll('.issue').length === 4`)
   await t.run('history.forward()')
-  await t.until('forward', `return location.hash.endsWith('priority=4') && doc.querySelectorAll('.issue').length === 2`)
+  await t.until('forward', `return location.hash.endsWith('priority=4') && doc.querySelectorAll('.issue').length === 3`)
   ok('back and forward through the filters', true)
 
   await t.click(link('Check both pumps'))
@@ -207,6 +210,101 @@ async function everyday(host) {
   await t.until('the removal', `return doc.body.innerText.includes('Issue removed.')`)
   ok('remove it, and keep the filters', !(await t.titles()).includes('Check both pumps') && (await t.run('return location.hash')).includes('status=2&priority=4'))
   return t
+}
+
+async function datesAndSubtasks(t) {
+  const go = async (hash, heading) => {
+    await t.run(`location.hash = '${hash}'`)
+    await t.until(heading, `return location.hash === '${hash}' && doc.querySelector('h1').textContent === '${heading}'`)
+  }
+  const row = title => `[...doc.querySelectorAll('.issue')].find(i => i.querySelector('a').textContent === ${JSON.stringify(title)})`
+  const under = title => t.run(`return (${row(title)}).querySelector('.meta')?.innerText.replace(/\\s+/g, ' ')`)
+  const valve = 'Valve 3 stays open after a power cut'
+  await go('#/projects/1', 'Garden irrigation controller')
+  ok('the samples have an overdue issue, said in words', /^Overdue: \d+ \w{3} \d{4} 1 of 3 done$/.test(await under(valve)), await under(valve))
+  ok('and one due soon', /^Due \d+ \w{3} \d{4}$/.test(await under('Skip watering when rain is forecast')), await under('Skip watering when rain is forecast'))
+  ok('sub-tasks sit beneath their parent', (await t.run(`return [...(${row(valve)}).parentElement.querySelectorAll('.subs .what > a')].map(a => a.textContent)`)).length === 3)
+  await t.click(link('Open'))
+  await t.until('the filter', `return location.hash === '#/projects/1?status=1' && doc.querySelector('[aria-current]').textContent === 'Open'`)
+  ok('a sub-task found without its parent names it', (await under('Test with the pump running')).startsWith('Part of ' + valve), await under('Test with the pump running'))
+
+  await t.click(link(valve))
+  await t.until('the parent', `return doc.querySelector('#subtasks')`)
+  const nasty = `<script>top.hit=8</script><b onclick="top.hit=9">`
+  const form = `doc.querySelector('form[action$="/subtasks"]')`
+  await t.run(`${form}.elements.title.focus()`)
+  await cdp('Input.insertText', { text: nasty }, t.s)
+  await t.run(`${form}.elements.due.value = '2028-02-29'`)
+  await t.click(`${form}.querySelector('button')`)
+  await t.until('the sub-task', `return doc.body.innerText.includes('Sub-task added.')`)
+  ok('add a sub-task due on a leap day, with its title as text', await under(nasty) === 'Due 29 Feb 2028' && await t.run(`return !doc.querySelector('script, [onclick]') && window.hit === undefined`), await under(nasty))
+  ok('an issue with sub-tasks has no button to remove it', await t.run(`return !doc.querySelector('.danger') && doc.body.innerText.includes('Remove its sub-tasks first.')`))
+  await t.shot('issue-with-subtasks-1440')
+  await t.run(`const f = doc.querySelector('form[action="/issues/1"]'); f.setAttribute('action', '/issues/1/remove')`)
+  await t.click(`doc.querySelector('.box .primary')`)
+  await t.until('the refusal', `return doc.body.innerText.includes('Remove them first')`)
+  ok('and asking anyway is refused', true)
+
+  await t.run(`const e = ${form}.elements; e.title.value = 'Bad day'; e.due.type = 'text'; e.due.value = '2027-02-29'`)
+  await t.click(`${form}.querySelector('button')`)
+  await t.until('the refusal', `return doc.body.innerText.includes('real day, such as 2027-03-01')`)
+  ok('a day that does not exist is refused, keeping the title', await t.run(`return ${form}.elements.title.value`) === 'Bad day')
+
+  await t.click(`(${row(nasty)}).querySelector('a')`)
+  await t.until('the sub-task', `return doc.querySelector('h1').textContent === 'Edit sub-task'`)
+  ok('a sub-task links to its parent and cannot have its own', await t.run(`return doc.querySelector('.meta a').textContent`) === valve && await t.run(`return !${form}`))
+  await t.run(`doc.querySelector('input[name=due]').value = ''`)
+  await t.click(`doc.querySelector('.box .primary')`)
+  await t.until('the saved sub-task', `return doc.body.innerText.includes('Issue saved.')`)
+  await go('#/projects/1', 'Garden irrigation controller')
+  ok('clear its due date', await under(nasty) === undefined && (await under(valve)).endsWith('1 of 4 done'), await under(valve))
+  await t.click(`(${row(nasty)}).querySelector('a')`)
+  await t.until('the sub-task', `return doc.querySelector('summary')`)
+  await t.click(`doc.querySelector('summary')`)
+  await t.click(`doc.querySelector('.danger')`)
+  await t.until('the removal', `return doc.body.innerText.includes('Issue removed.')`)
+  ok('and remove it', (await under(valve)).endsWith('1 of 3 done'))
+}
+
+// Someone who used the demo before due dates and sub-tasks comes back.
+async function comingBackFromBefore(old) {
+  await old
+  let more = 'select 1/0;'
+  const host = await serve((name, a, file) => name === 'changes.json' && more && (a.writeHead(200).end(altered(file, more)), true))
+  host.folder = join(tmp, 'old/built')
+  const t = await Tab.open(host.url)
+  await t.ready()
+  await t.click(link('Bread club website'))
+  await t.until('the project', `return doc.querySelector('.box .primary')?.textContent === 'Add issue'`)
+  ok('the first version has no due dates', await t.run(`return !doc.querySelector('input[name=due]')`))
+  await t.type('input[name=title]', 'Mine, from before')
+  await t.click(`doc.querySelector('.box .primary')`)
+  await t.until('the issue', `return doc.body.innerText.includes('Issue added.')`)
+  await t.click(move('Mine, from before'))
+  await t.until('the move', `return doc.body.innerText.includes('Issue moved.')`)
+
+  host.folder = site
+  const again = async () => { await t.run(`document.getElementById('app').id = 'gone'`); await cdp('Page.reload', {}, t.s) }
+  await again()
+  await t.until('the explanation', `return document.getElementById('heading').textContent.includes('couldn’t be updated')`)
+  ok('a change that fails says so, and offers to start over', await t.run(`return !document.getElementById('reset').hidden && document.getElementById('detail').textContent.includes('division by zero')`), await t.run('return document.body.innerText'))
+  await t.shot('update-failed-1440')
+  more = ''
+  await again()
+  await t.ready()
+  const mine = `[...doc.querySelectorAll('.issue')].find(i => i.querySelector('a').textContent === 'Mine, from before')`
+  ok('nothing was lost, and the next try brings it up to date', await t.run(`return ${mine}?.querySelectorAll('.tag')[1].textContent === 'Doing' && doc.querySelectorAll('.issue').length === 2 && !!doc.querySelector('input[name=due]')`), await t.text())
+  await t.click(`(${mine}).querySelector('a')`)
+  await t.until('the issue', `return doc.querySelector('#subtasks')`)
+  await t.type('form[action$="/subtasks"] input[name=title]', 'New kind')
+  await t.run(`doc.querySelector('form[action$="/subtasks"] input[name=due]').value = '2027-03-01'`)
+  await t.click(`doc.querySelector('form[action$="/subtasks"] button')`)
+  await t.until('the sub-task', `return doc.body.innerText.includes('Sub-task added.')`)
+  await again()
+  await t.ready()
+  ok('it takes sub-tasks and dates, and is not changed again on the next visit', (await t.text()).includes('Due 1 Mar 2027'))
+  await t.close()
+  host.server.close()
 }
 
 async function hostile(t, host) {
@@ -219,7 +317,7 @@ async function hostile(t, host) {
   await t.until('the project', `return doc.body.innerText.includes('Project added.')`)
   ok('script tags and handlers come back as plain text', await t.run(`return doc.querySelector('h1').textContent`) === nasty && (await t.titles()).sort().join('|') === [nasty, 'second & last'].sort().join('|'), await t.titles())
   ok('also in the title of the tab', await t.run('return document.title') === nasty + ' · Tracker')
-  await t.click(`[...doc.querySelectorAll('.issue > a')].find(a => a.textContent.includes('script'))`)
+  await t.click(`[...doc.querySelectorAll('.what > a')].find(a => a.textContent.includes('script'))`)
   await t.until('its edit page', `return doc.querySelector('h1').textContent === 'Edit issue'`)
   ok('and in a form field', await t.run(`return doc.querySelector('input[name=title]').value`) === nasty)
   ok('no element was made from it and nothing ran', await t.run(`return !doc.querySelector('script, main img, [onerror]') && window.hit === undefined`))
@@ -312,6 +410,24 @@ async function keyboardAndPhone(t) {
   await t.until('the issue', `return doc.body.innerText.includes('Issue added.')`)
   ok('Enter submits a form', (await t.titles()).includes('Typed on a phone'))
   ok('issues fit a phone', await fits(), await wide())
+  await t.run(`location.hash = '#/issues/1'`)
+  await t.until('an issue with sub-tasks', `return doc.querySelector('#subtasks')`)
+  ok('so does one with sub-tasks', await fits(), await wide())
+  await t.shot('issue-with-subtasks-390')
+  await t.run(`doc.querySelector('form[action$="/subtasks"] input[name=title]').focus()`)
+  const fields = []
+  for (let i = 0; i < 8 && fields.at(-1) !== 'Add sub-task'; i++) {
+    const at = await t.run(`const e = doc.activeElement; return e.name || e.textContent`)
+    if (at !== fields.at(-1)) fields.push(at)
+    await t.key('Tab', 'Tab', 9)
+  }
+  ok('Tab goes through the title, priority and date to the button', fields.join() === 'title,level,due,Add sub-task', fields)
+  await t.run(`location.hash = '#/projects/1'`)
+  await t.until('the issues', `return doc.querySelector('.subs')`)
+  ok('and so do lists of them', await fits(), await wide())
+  await t.shot('subtasks-390')
+  await t.run(`location.hash = '#/projects/3?note=2'`)
+  await t.until('the project', `return doc.querySelector('h1').textContent === 'Bread club website'`)
   await t.shot('issues-390')
   await t.run(`doc.querySelector('input[name=title]').value = ''`)
   await t.click(`doc.querySelector('.box .primary')`)
@@ -330,9 +446,14 @@ async function startingOver(t) {
 }
 
 // A trigger makes one insert fail, part way through adding a project.
+const altered = (file, more) => {
+  const changes = JSON.parse(readFileSync(file, 'utf8'))
+  changes.at(-1).sql += more
+  return JSON.stringify(changes)
+}
 async function rollback() {
   const boom = `create function boom() returns trigger language plpgsql as $$ begin if new.title = 'boom' then raise exception 'boom from a trigger'; end if; return new; end $$; create trigger boom before insert or update on issues for each row execute function boom();`
-  const host = await serve((name, a, file) => name === 'schema.sql' && (a.writeHead(200).end(readFileSync(file, 'utf8') + boom), true))
+  const host = await serve((name, a, file) => name === 'changes.json' && (a.writeHead(200).end(altered(file, boom)), true))
   const t = await Tab.open(host.url)
   await t.ready()
   await t.type('input[name=name]', 'Half made')
@@ -354,7 +475,7 @@ async function rollback() {
 
 // Browsers that can't store anything, or stop being able to.
 async function storageTrouble() {
-  const altered = async (from, to) => {
+  const change = async (from, to) => {
     const host = await serve((name, a, file) => {
       if (name !== 'worker.js') return
       const code = readFileSync(file, 'utf8')
@@ -366,9 +487,9 @@ async function storageTrouble() {
     await t.ready()
     return { t, host, kept: () => t.run(`return document.getElementById('kept').textContent`) }
   }
-  const none = await altered(`indexedDB.open('prime-tracker-test')`, `null.open()`)
+  const none = await change(`indexedDB.open('prime-tracker-test')`, `null.open()`)
   ok('with no storage it still runs, and says changes will not last', (await none.t.text()).includes('Village hall bookings') && (await none.kept()).includes('last until you close or reload'), await none.kept())
-  const full = await altered('await db.syncToFs()', `throw new Error('full')`)
+  const full = await change('await db.syncToFs()', `throw new Error('full')`)
   const at_first = await full.kept()
   await full.t.type('input[name=name]', 'Too much')
   await full.t.click(`doc.querySelector('.box .primary')`)
@@ -416,7 +537,7 @@ async function straightToTheTracker() {
   const [{ PGlite }, { run }] = await Promise.all([import(at('pglite/index.js')), import(at('wasi.js'))])
   const compile = f => WebAssembly.compile(unzip(f))
   const db = await PGlite.create({ pgliteWasmModule: await compile('pglite/pglite.wasm.gz'), initdbWasmModule: await compile('pglite/initdb.wasm.gz'), fsBundle: new Blob([unzip('pglite/pglite.data.gz')]) })
-  await db.exec(readFileSync(join(site, 'schema.sql'), 'utf8'))
+  for (const { sql } of JSON.parse(readFileSync(join(site, 'changes.json'), 'utf8'))) await db.exec(sql)
   const tracker = await compile('tracker.wasm.gz')
   const settings = { TRACKER_HOME: 'https://demo.example', PGHOST: 'fd:10', PGUSER: 'postgres', PGDATABASE: 'postgres' }
   const quiet = console.info
@@ -451,19 +572,29 @@ async function straightToTheTracker() {
 const began = Date.now()
 let host
 try {
-  const built = spawnSync(join(root, 'examples/tracker-web/build.sh'), [site], { encoding: 'utf8' })
-  ok('the folder builds', built.status === 0, built.stderr)
-  if (built.status) throw new Error('no build')
+  const run = promisify(execFile)
+  const built = await run(join(root, 'examples/tracker-web/build.sh'), [site])
+  ok('the folder builds', true)
+  const before = join(tmp, 'old'), cache = 'examples/tracker-web/build'
+  const old = (async () => {
+    mkdirSync(join(before, cache), { recursive: true })
+    await run('sh', ['-c', 'git -C "$1" archive e849025 examples lib site/assets/fonts LICENSE | tar -x -C "$2"', '-', root, before])
+    copyFileSync(join(root, cache, 'pglite-0.6.4.tgz'), join(before, cache, 'pglite-0.6.4.tgz'))
+    await run(join(before, 'examples/tracker-web/build.sh'), [join(before, 'built')])
+  })()
+  old.catch(() => {})   // reported where it is awaited
   console.log('    ', built.stdout.split('\n').find(l => l.endsWith(' total')).trim())
   await straightToTheTracker()
   host = await serve()
   await startChrome()
   const t = await everyday(host)
+  await datesAndSubtasks(t)
   await hostile(t, host)
   const second = await comingBack(t, host)
   await keyboardAndPhone(second)
   await startingOver(second)
   await rollback()
+  await comingBackFromBefore(old)
   await storageTrouble()
   await badDownload()
   ok('every request went to the static server', asked.length > 20 && asked.every(u => /^(http:\/\/127\.0\.0\.1:\d+\/demo\/|blob:|data:|about:)/.test(u)), asked.filter(u => !u.startsWith('http://127.0.0.1')))

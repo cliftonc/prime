@@ -20,7 +20,7 @@ io _checked (db) # @effects(read,write,alloc,io,state)
   if p.check_table db "projects" "key:int,name:text" == 0
     return db
   end
-  if p.check_table db "issues" "key:int,project:int,title:text,status:int,priority:int" == 0
+  if p.check_table db "issues" "key:int,project:int,parent:int?,title:text,status:int,priority:int,due:time?" == 0
     return db
   end
   return db

@@ -414,17 +414,21 @@ def together(tmp):
 
 def adopting(tmp):
     tracker = root / "examples/tracker/schema"
-    p = Live(tmp, "tracker", (tracker / "tables.prime").read_text())
-    ok("the tracker's change files are what primegen writes", all((tracker / f).read_bytes() == (p.out / f).read_bytes() for f in ("changes/0001_create_tables.sql", "changes/tables.saved")))
+    p = Live(tmp, "tracker", None)
+    shutil.copytree(tracker / "changes", p.changes, dirs_exist_ok=True)
+    files = sorted(f.name for f in p.changes.glob("*.sql"))
+    before = {f.name: f.read_bytes() for f in p.changes.iterdir()}
+    code, said = p.run((tracker / "tables.prime").read_text())
+    ok("the tracker's change files lead to its declaration", code == 0 and {f.name: f.read_bytes() for f in p.changes.iterdir()} == before, said)
     run("psql", "-Xq", "-f", tracker / "schema.sql", db=p.db)
     run("psql", "-Xq", "-f", root / "examples/tracker/sample.sql", db=p.db)
     rows = p.sql("select count(*) from issues")
-    ok("status before adopting", p.cmd("status")[1].endswith("waits    0001_create_tables.sql\n0 ran, 1 waiting\n"))
+    ok("status before adopting", p.cmd("status")[1].endswith("".join(f"waits    {f}\n" for f in files) + f"0 ran, {len(files)} waiting\n"))
     code, said = p.cmd("adopt")
-    ok("adopting the tracker's database", code == 0 and said == HEAD(p) + "adopted  0001_create_tables.sql\nnothing was run; the tables match the declaration\n" and p.history() == "0001adopted" and p.sql("select count(*) from issues") == rows != "0", said)
-    p.run((tracker / "tables.prime").read_text() + "  due time maybe\n")
+    ok("adopting the tracker's database", code == 0 and said == HEAD(p) + "".join(f"adopted  {f}\n" for f in files) + "nothing was run; the tables match the declaration\n" and p.history() == " ".join(f[:4] + "adopted" for f in files) and p.sql("select count(*) from issues") == rows != "0", said)
+    p.run((tracker / "tables.prime").read_text() + "  seen time maybe\n")
     code, said = p.apply()
-    ok("and then changing it", code == 0 and p.history() == "0001adopted 0002ran" and p.sql("select count(*) from issues where due is null") == rows, said)
+    ok("and then changing it", code == 0 and p.history() == " ".join(f[:4] + "adopted" for f in files) + f" {len(files) + 1:04}ran" and p.sql("select count(*) from issues where seen is null") == rows, said)
     code, said = p.cmd("adopt")
     ok("adopting twice", code == 1 and "already has a history of changes, so there is nothing to adopt" in said, said)
 

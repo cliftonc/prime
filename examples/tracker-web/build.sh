@@ -57,7 +57,16 @@ asset() {
 new=$tmp/new
 mkdir -p "$new/assets" "$new/pglite"
 cp "$here"/*.html "$here"/*.css "$here"/*.js "$here/THIRD-PARTY.txt" "$root/LICENSE" "$new/"
-cp "$root/examples/tracker/schema/schema.sql" "$root/examples/tracker/sample.sql" "$new/"
+cp "$root/examples/tracker/sample.sql" "$new/"
+# Every change file, in order, for worker.js to run on a stored database.
+python3 -I - "$root"/examples/tracker/schema/changes/*.sql >"$new/changes.json" <<'E'
+import json, os, sys
+files = [{"name": os.path.basename(f), "sql": open(f, encoding="utf-8").read()} for f in sys.argv[1:]]
+for f in files:
+    if f["sql"].startswith("-- outside a transaction"):
+        sys.exit(f"build.sh: {f['name']} has to run outside a transaction, which worker.js does not do")
+print(json.dumps(files, ensure_ascii=False, indent=1))
+E
 asset tracker.css >"$new/assets/tracker.css"
 asset icon.svg >"$new/assets/icon.svg"
 fonts=$root/site/assets/fonts
