@@ -153,6 +153,7 @@ async function everyday(host) {
   await t.ready()
   console.log(`     first start ${Date.now() - began} ms`)
   ok('first visit shows the sample projects', (await t.text()).includes('Village hall bookings'))
+  ok('the top bar links back to the site above it', await t.run(`const a = document.querySelector('.strip a'); return a.textContent.includes('prime docs') && a.href === new URL('..', location.href.split('#')[0]).href && a.checkVisibility()`))
   ok('the page says where everything runs and what is kept', /all runs in your browser.*Nothing you type is sent to a server.*kept in this browser/s.test(await t.run(`return document.querySelector('.strip').innerText`)))
   ok('no cross-origin isolation is needed', await t.run(`return !crossOriginIsolated`))
   await t.shot('projects-1440')

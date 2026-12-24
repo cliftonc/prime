@@ -4,7 +4,12 @@ body { display: grid; grid-template-rows: auto minmax(0, 1fr); block-size: 100dv
 [hidden] { display: none !important }
 .strip { border-block-end: 1px solid var(--line); background: var(--raised); font-size: .875rem; line-height: 1.45 }
 .strip .frame { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; min-block-size: 3.25rem; padding-block: .25rem }
-.strip p { color: var(--muted) }
+.strip a { flex: none; display: inline-flex; align-items: center; gap: .5rem; min-block-size: 2.75rem; color: var(--cream); font-weight: 600 }
+.strip p { flex: 1; color: var(--muted) }
+@media (width < 48rem) {
+  .strip .frame { flex-wrap: wrap; padding-block-end: .75rem }
+  .strip p { order: 1; flex-basis: 100% }
+}
 .strip strong { color: var(--cream); font-weight: 600 }
 .strip button { flex: none; font-size: .875rem }
 #start { align-self: start; padding-block: clamp(1.75rem, 1.2rem + 2vw, 3.25rem) 5rem }
