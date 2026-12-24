@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Example and limits | prime</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A small issue tracker built with prime, and what prime cannot do.">
+<meta name="theme-color" content="#050907">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="frame mast">
+<a class="wordmark" href="index.html" aria-label="prime docs, start page"><svg viewBox="0 0 514 100" aria-hidden="true"><g fill="var(--green)"><path d="M0 0H20V100H0Z"/><path d="M28 0H64L80 16V50L64 66H28V47H53L60 40V26L53 19H28Z"/>
+<path d="M102 0H122V100H102Z"/><path d="M130 0H166L182 16V48L168 62L186 100H164L148 66H130V47H155L162 40V26L155 19H130Z"/>
+<path d="M208 0H228V100H208Z"/><path d="M254 100V0H274L306 42L338 0H358V100H338V33L306 74L274 33V100Z"/>
+<path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
+<a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
+<a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html" aria-current="page">Example and limits</a></li></ul></nav></details>
+</header>
+
+<div class="frame shell">
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html" aria-current="page">Example and limits</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#the-tracker">The tracker</a></li><li><a href="#run-the-tracker">Run the tracker</a></li><li><a href="#status-rules">Status rules</a></li><li><a href="#safe-handling-of-input">Safe handling of input</a></li><li><a href="#what-prime-can-t-do">What prime can’t do</a></li><li><a href="#licences">Licences</a></li></ul></nav>
+<main id="content" tabindex="-1">
+<section><p class="label">Example and limits</p><h1>An issue tracker, and the edges</h1><p class="lead">The example is a web app in one native binary. It keeps projects and their issues in Postgres, and all of its queries go through prime.</p></section>
+<section class="flow" aria-labelledby="the-tracker"><h2 id="the-tracker">The tracker</h2>
+<p>You can add projects and issues, edit an issue, move it along, remove it, and filter by status and priority. A project and its first issues are saved in one transaction, so you get all of them or none.</p>
+<figure class="shot"><a href="assets/tracker-desktop.webp"><img src="assets/tracker-desktop.webp" width="1440" height="953" alt="A project page listing eight issues with their priority, status and buttons to move them, beside a form for adding an issue." loading="lazy"></a><figcaption>One project, with the issues sorted by priority.</figcaption></figure>
+<figure class="shot narrow"><a href="assets/tracker-phone.webp"><img src="assets/tracker-phone.webp" width="780" height="2182" alt="The same project on a phone, showing two issues." loading="lazy"></a><figcaption>The same project on a phone, filtered to open issues with high priority.</figcaption></figure>
+</section>
+<section class="flow" aria-labelledby="run-the-tracker"><h2 id="run-the-tracker">Run the tracker</h2>
+<p>From the prime folder, create a database with some sample issues. Change <code>me</code> to your Postgres user.</p>
+<figure class="code" data-copy data-from="tests/docs/tracker.sh#database"><figcaption><span>Terminal</span></figcaption><pre tabindex="0"><code><span class="k">export</span> PGHOST=<span class="n">127</span>.<span class="n">0</span>.<span class="n">0</span>.<span class="n">1</span> PGUSER=me PGDATABASE=tracker
+<span class="k">createdb</span> tracker
+<span class="k">psql</span> -f examples/tracker/schema/schema.sql
+<span class="k">psql</span> -f examples/tracker/sample.sql</code></pre></figure>
+<figure class="code" data-copy data-from="tests/docs/tracker.sh#tracker"><figcaption><span>Terminal</span></figcaption><pre tabindex="0"><code><span class="k">ultra</span> build examples/tracker -o /tmp/tracker
+<span class="k">examples/tracker/start.sh</span> /tmp/tracker <span class="n">8420</span></code></pre></figure>
+<p>Then open <code>http://127.0.0.1:8420</code>. The tracker reads <code>PGHOST</code>, <code>PGPORT</code>, <code>PGUSER</code> and <code>PGDATABASE</code> from the environment. That is deliberate: a built UltraLang binary contains a recoverable copy of its source, so settings written into the code would travel with it.</p>
+<h3>Why there is a start script</h3>
+<p>UltraLang’s own server listens on every network address, which would let anyone on your Wi-Fi edit your issues. <code>start.sh</code> opens the socket on <code>127.0.0.1</code> and hands it to the tracker, which won’t start without it. The script also stops macOS from killing the tracker when a browser hangs up mid-reply.</p>
+</section>
+<section class="flow" aria-labelledby="status-rules"><h2 id="status-rules">Status rules</h2>
+<p>An issue moves between open, doing and done, one step at a time. Going back is allowed, because work gets put down and finished work turns out not to be. Jumping straight from open to done is refused.</p>
+<figure class="code" data-from="examples/tracker/rules.ultra~"><figcaption><span>examples/tracker/rules.ultra</span></figcaption><pre tabindex="0"><code><span class="k">tx</span> MOVE (to:<span class="n">1</span>..<span class="n">3</span>) <span class="c"># @effects(state)</span>
+  <span class="k">guard</span> desk != <span class="n">0</span>
+  <span class="k">guard</span> to &gt;= <span class="n">1</span> &amp;&amp; to &lt;= <span class="n">3</span>
+  <span class="k">guard</span> to - desk == <span class="n">1</span> || desk - to == <span class="n">1</span>
+  was = desk
+  desk = to
+  born = <span class="n">0</span>
+  <span class="n">1</span></code></pre></figure>
+<p>The desk holds the status of the issue being handled. When you press a button, the tracker puts the saved status on the desk, asks <code>MOVE</code>, and saves what is there afterwards. Checking the whole app covers these rules and the pool’s together:</p>
+<figure class="code" data-output="check-tracker"><figcaption><span>ultra check examples/tracker</span></figcaption><pre tabindex="0"><code>EXPERIMENTAL compiler:accepted jit:not-run states:740 exhaustive:true</code></pre></figure>
+</section>
+<section class="flow" aria-labelledby="safe-handling-of-input"><h2 id="safe-handling-of-input">Safe handling of input</h2>
+<p>Text that people type is escaped before it goes into a page, so a title containing a script tag shows up as those characters. Changes are accepted only as POST requests from the tracker’s own pages, and requests sent from another website are refused.</p>
+<p>There are no user accounts. Anyone using your Mac can change anything in it.</p>
+</section>
+<section class="flow" aria-labelledby="what-prime-can-t-do"><h2 id="what-prime-can-t-do">What prime can’t do</h2>
+<p>prime suits local tools and experiments. It isn’t ready for a production service, and the first four limits are why.</p>
+<dl class="pairs"><div><dt>Password login</dt><dd>prime can’t answer a password request. The server must trust local connections.</dd></div>
+<div><dt>Encryption</dt><dd>There is no TLS. Keep Postgres on the same machine.</dd></div>
+<div><dt>Query timeouts</dt><dd>If Postgres stalls in the middle of a query, your program waits with it.</dd></div>
+<div><dt>Memory</dt><dd>UltraLang doesn’t free what a function returned, so a long-running program grows. In our tests <code>find</code> kept 568 bytes per call, <code>save</code> 296, and <code>all</code> with 20 rows 6,376.</dd></div>
+<div><dt>Hang-ups</dt><dd>If Postgres closes the connection during a write, macOS can kill your program. Start it from a shell script that runs <code>trap '' PIPE</code> first.</dd></div>
+<div><dt>Joins</dt><dd>Each query reads one table. Load the project, then its issues.</dd></div>
+<div><dt>Nullable columns</dt><dd>Every column must be <code>not null</code>. A <code>NULL</code> in a result is an error.</dd></div>
+<div><dt>Dates and times</dt><dd>The types are <code>int</code>, <code>bool</code> and <code>text</code>. You could store a time as a number of seconds.</dd></div>
+<div><dt>Changing tables</dt><dd><code>primegen</code> writes SQL that creates tables. If a table already exists, you change it yourself, and <code>store.open</code> reports an error until the declaration matches.</dd></div>
+<div><dt>Circular references</dt><dd>A table can’t reference itself, and tables can’t reference each other in a loop.</dd></div>
+<div><dt>Host names</dt><dd>One host, given as an IPv4 address or <code>localhost</code>. Other names aren’t looked up.</dd></div>
+<div><dt>Large values</dt><dd>A message to or from Postgres can be at most 16 MB.</dd></div>
+<div><dt>Other systems</dt><dd>Tested only on a Mac with an Apple chip, with the UltraLang build described on the <a href="index.html#get-a-newer-ultralang">Start page</a>.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="licences"><h2 id="licences">Licences</h2>
+<p>prime is under the MIT licence. The text is in <code>LICENSE</code>, and a copy sits in <code>lib/prime</code> so that it travels with the library. The UltraLang repository had no licence file when this was written, so check there before you share copies of UltraLang’s own library code.</p>
+</section>
+<div class="next"><a href="proof.html">Back: Proof</a></div>
+</main>
+</div>
+<footer><div class="frame">
+<p><strong>prime is an independent library. It is not an official UltraLang project.</strong> Its <a href="https://github.com/cliftonc/prime">source is on GitHub</a>, under the MIT licence. UltraLang is made by its own authors at <a href="https://github.com/leostera/ultralang">github.com/leostera/ultralang</a>.</p>
+<p>Set in <a href="assets/fonts/Inter-LICENSE.txt">Inter</a>, <a href="assets/fonts/Oswald-OFL.txt">Oswald</a> and <a href="assets/fonts/IBMPlexMono-LICENSE.txt">IBM Plex Mono</a>, each under the SIL Open Font License.</p>
+</div></footer>
+</body>
+</html>

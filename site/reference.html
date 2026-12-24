@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reference | prime</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Every public function in prime and in the code primegen writes.">
+<meta name="theme-color" content="#050907">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="frame mast">
+<a class="wordmark" href="index.html" aria-label="prime docs, start page"><svg viewBox="0 0 514 100" aria-hidden="true"><g fill="var(--green)"><path d="M0 0H20V100H0Z"/><path d="M28 0H64L80 16V50L64 66H28V47H53L60 40V26L53 19H28Z"/>
+<path d="M102 0H122V100H102Z"/><path d="M130 0H166L182 16V48L168 62L186 100H164L148 66H130V47H155L162 40V26L155 19H130Z"/>
+<path d="M208 0H228V100H208Z"/><path d="M254 100V0H274L306 42L338 0H358V100H338V33L306 74L274 33V100Z"/>
+<path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
+<a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
+<a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html" aria-current="page">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+</header>
+
+<div class="frame shell">
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html" aria-current="page">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#opening-the-store">Opening the store</a></li><li><a href="#your-tables">Your tables</a></li><li><a href="#column-filters-and-orders">Column filters and orders</a></li><li><a href="#combining-filters">Combining filters</a></li><li><a href="#connecting">Connecting</a></li><li><a href="#transactions">Transactions</a></li><li><a href="#column-types">Column types</a></li><li><a href="#for-generated-code">For generated code</a></li></ul></nav>
+<main id="content" tabindex="-1">
+<section><p class="label">Reference</p><h1>Every public function</h1><p class="lead">Signatures are written as you would call them. An argument marked <code>lit</code> takes a string literal, and all other text is a <code>bytes</code> value. Results of 1 or 0 mean success or failure.</p></section>
+<section class="flow" aria-labelledby="opening-the-store"><h2 id="opening-the-store">Opening the store</h2>
+<p>These are in the generated <code>store</code> module. Import it with <code>use ./schema/store as store</code>.</p>
+<dl class="api"><div><dt>store.open host:lit port user:lit dbname:lit <i>-&gt; Db</i></dt><dd>Connects, then compares every declared table with the database. Check <code>p.ok</code> before going on. The host is an IPv4 address or <code>localhost</code>.</dd></div>
+<div><dt>store.open_buf host port user dbname <i>-&gt; Db</i></dt><dd>The same, with <code>bytes</code> arguments. Use it when settings come from the environment.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="your-tables"><h2 id="your-tables">Your tables</h2>
+<p>Each table gets a module, shown here for <code>table issues</code>. Import it with <code>use ./schema/issues as issues</code>, always with a name after <code>as</code>, because every table has a <code>find</code>. Wherever you see <code>db</code>, a transaction handle works too.</p>
+<dl class="api"><div><dt>issues.fresh <i>-&gt; Issue</i></dt><dd>An empty issue. Numbers are 0 and text is empty. Nothing is saved yet.</dd></div>
+<div><dt>issues.find db key <i>-&gt; Issue or 0</i></dt><dd>Loads one row by its primary key.</dd></div>
+<div><dt>issues.all db filter <i>-&gt; vec or 0</i></dt><dd>Every matching row, lowest key first. No matches gives an empty list, and 0 means the query failed.</dd></div>
+<div><dt>issues.page db filter ord limit offset <i>-&gt; vec or 0</i></dt><dd>Matching rows in order, at most <code>limit</code> of them, after skipping <code>offset</code>. Rows that tie are ordered by key.</dd></div>
+<div><dt>issues.add db i <i>-&gt; 1/0</i></dt><dd>Inserts the row and sets <code>i.key</code> to the key Postgres chose.</dd></div>
+<div><dt>issues.save db i <i>-&gt; 1/0</i></dt><dd>Writes the row back. Succeeds only if exactly one row changed.</dd></div>
+<div><dt>issues.remove db key <i>-&gt; 1/0</i></dt><dd>Deletes the row. Succeeds only if exactly one row was deleted.</dd></div></dl>
+<p>The struct is <code>issues.Issue</code>. Give a variable that type to reach its fields, as in <code>i:issues.Issue = issues.find db 1</code>.</p>
+</section>
+<section class="flow" aria-labelledby="column-filters-and-orders"><h2 id="column-filters-and-orders">Column filters and orders</h2>
+<p>One set per column. Replace <code>status</code> with any column of the table.</p>
+<dl class="api"><div><dt>issues.status_is v <i>-&gt; filter</i></dt><dd>The column equals <code>v</code>.</dd></div>
+<div><dt>issues.status_not v <i>-&gt; filter</i></dt><dd>The column differs from <code>v</code>.</dd></div>
+<div><dt>issues.status_over v <i>-&gt; filter</i></dt><dd>The column is greater than <code>v</code>. Only for <code>int</code> columns.</dd></div>
+<div><dt>issues.status_under v <i>-&gt; filter</i></dt><dd>The column is less than <code>v</code>. Only for <code>int</code> columns.</dd></div>
+<div><dt>issues.by_status <i>-&gt; order</i></dt><dd>Sorts by the column, smallest first. Wrap it in <code>p.down</code> to reverse it.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="combining-filters"><h2 id="combining-filters">Combining filters</h2>
+<p>Everything from here on is in the library itself, imported with <code>use prime as p</code>.</p>
+<dl class="api"><div><dt>p.both a b <i>-&gt; filter</i></dt><dd>Both conditions hold.</dd></div>
+<div><dt>p.either a b <i>-&gt; filter</i></dt><dd>At least one condition holds.</dd></div>
+<div><dt>p.everything <i>-&gt; filter</i></dt><dd>Matches every row.</dd></div>
+<div><dt>p.up ord <i>-&gt; order</i></dt><dd>Smallest first.</dd></div>
+<div><dt>p.down ord <i>-&gt; order</i></dt><dd>Largest first.</dd></div>
+<div><dt>p.lit "..." <i>-&gt; bytes</i></dt><dd>Turns a string literal into text you can store in a struct or pass to a filter.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="connecting"><h2 id="connecting">Connecting</h2>
+<p>Most programs call <code>store.open</code> and never need the first two.</p>
+<dl class="api"><div><dt>p.connect host:lit port user:lit dbname:lit <i>-&gt; Db</i></dt><dd>Connects without checking any tables. Always returns a <code>Db</code>, even when it could not connect.</dd></div>
+<div><dt>p.connect_buf host port user dbname <i>-&gt; Db</i></dt><dd>The same, with <code>bytes</code> arguments.</dd></div>
+<div><dt>p.ok db <i>-&gt; 1/0</i></dt><dd>1 when the last operation succeeded and the handle is still open.</dd></div>
+<div><dt>p.error db <i>-&gt; bytes</i></dt><dd>Why the last operation failed. Empty when it succeeded.</dd></div>
+<div><dt>p.close db <i>-&gt; 1/0</i></dt><dd>Closes every connection. On a transaction handle, rolls it back.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="transactions"><h2 id="transactions">Transactions</h2>
+<dl class="api"><div><dt>p.begin db <i>-&gt; handle or 0</i></dt><dd>Starts a transaction on one connection. Use the handle in place of <code>db</code>. It can’t be nested.</dd></div>
+<div><dt>p.commit t <i>-&gt; 1/0</i></dt><dd>Keeps the changes. Returns 0 if an earlier statement failed, because Postgres rolls back instead.</dd></div>
+<div><dt>p.rollback t <i>-&gt; 1/0</i></dt><dd>Drops the changes.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="column-types"><h2 id="column-types">Column types</h2>
+<table><thead><tr><th scope="col">Declared</th><th scope="col">Postgres</th></tr></thead><tbody>
+<tr><td><code>int</code></td><td><code>bigint not null</code></td></tr><tr><td><code>bool</code></td><td><code>boolean not null</code></td></tr><tr><td><code>text</code></td><td><code>text not null</code></td></tr></tbody></table>
+<p>Add <code>primary</code> to an <code>int</code> column to make it the key, or <code>references projects</code> to point at another table’s key.</p>
+</section>
+<section class="flow" aria-labelledby="for-generated-code"><h2 id="for-generated-code">For generated code</h2>
+<p>Generated modules call these, and you should rarely want them yourself. With <code>p.exec</code> you write the SQL, so keep values out of it and pass them in <code>ps</code>.</p>
+<dl class="api"><div><dt>p.param_int ps v</dt><dd>Adds an integer to the list of values. <code>p.param_bool ps v</code> and <code>p.param_text ps b</code> do the same for the other types.</dd></div>
+<div><dt>p.pred_int col:lit op v <i>-&gt; filter</i></dt><dd>A condition on a column. <code>op</code> is 1 for <code>=</code>, 2 for <code>&lt;&gt;</code>, 3 for <code>&gt;</code> and 4 for <code>&lt;</code>. <code>p.pred_bool</code> and <code>p.pred_text</code> take the same arguments.</dd></div>
+<div><dt>p.order_col col:lit <i>-&gt; order</i></dt><dd>Sorts by a named column.</dd></div>
+<div><dt>p.render out:bytes ps:vec e</dt><dd>Writes a filter as SQL into <code>out</code>. Values go only into <code>ps</code>.</dd></div>
+<div><dt>p.render_order out:bytes ord</dt><dd>Writes the order as SQL.</dd></div>
+<div><dt>p.exec db sql:bytes ps:vec <i>-&gt; Res or 0</i></dt><dd>Runs one statement.</dd></div>
+<div><dt>p.row_count r <i>-&gt; count</i></dt><dd>How many rows came back.</dd></div>
+<div><dt>p.affected r <i>-&gt; count</i></dt><dd>How many rows were changed.</dd></div>
+<div><dt>p.cell_int r row i <i>-&gt; int</i></dt><dd>Reads one value. <code>p.cell_bool</code> and <code>p.cell_text</code> take the same arguments.</dd></div>
+<div><dt>p.check_table db table:lit cols:lit <i>-&gt; 1/0</i></dt><dd>Compares a table with a list such as <code>"key:int,name:text"</code>.</dd></div>
+<div><dt>p.fail db msg:lit <i>-&gt; 0</i></dt><dd>Records an error on <code>db</code>.</dd></div></dl>
+</section>
+<div class="next"><a href="choices.html">Back: Choices</a><a href="proof.html">Next: Proof</a></div>
+</main>
+</div>
+<footer><div class="frame">
+<p><strong>prime is an independent library. It is not an official UltraLang project.</strong> Its <a href="https://github.com/cliftonc/prime">source is on GitHub</a>, under the MIT licence. UltraLang is made by its own authors at <a href="https://github.com/leostera/ultralang">github.com/leostera/ultralang</a>.</p>
+<p>Set in <a href="assets/fonts/Inter-LICENSE.txt">Inter</a>, <a href="assets/fonts/Oswald-OFL.txt">Oswald</a> and <a href="assets/fonts/IBMPlexMono-LICENSE.txt">IBM Plex Mono</a>, each under the SIL Open Font License.</p>
+</div></footer>
+</body>
+</html>

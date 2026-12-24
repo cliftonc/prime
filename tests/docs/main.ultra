@@ -1,0 +1,36 @@
+use prime as p
+use ./schema/store as store
+use ./schema/projects as projects
+use ./schema/issues as issues
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  db = store.open "127.0.0.1" 5432 "me" "tracker"
+  if p.ok db == 0
+    why:bytes = p.error db
+    println "{why}"
+    exit 1
+  end
+
+  site:projects.Project = projects.fresh
+  site.name = p.lit "Website"
+  projects.add db site
+
+  i:issues.Issue = issues.fresh
+  i.project = site.key
+  i.title = p.lit "Login page times out"
+  i.status = 1
+  i.priority = 3
+  issues.add db i
+
+  again:issues.Issue = issues.find db i.key
+  if again == 0
+    println "the issue was not saved"
+    exit 1
+  end
+  again.status = 2
+  if issues.save db again
+    title:bytes = again.title
+    println "started: {title}"
+  end
+  p.close db
+  return 0

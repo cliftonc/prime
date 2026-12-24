@@ -1,0 +1,68 @@
+# The shorter samples on the site. Each part between "# [name" and "# name]"
+# is shown there on its own; run.sh runs the whole file.
+use prime as p
+use ./schema/store as store
+use ./schema/projects as projects
+use ./schema/issues as issues
+
+io add_some (db, project) # @effects(read,write,alloc,io,state)
+  for n 1 6
+    i:issues.Issue = issues.fresh
+    i.project = project
+    i.title = fmt "Issue with priority {n}"
+    i.status = 1
+    i.priority = n
+    issues.add db i
+  end
+  return 1
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  db = store.open "127.0.0.1" 5432 "me" "tracker"
+  r:projects.Project = projects.fresh
+  r.name = p.lit "Samples"
+  projects.add db r
+  add_some db r.key
+
+  # [find
+  want = p.both (issues.status_is 1) (issues.priority_over 2)
+  found = issues.page db want (p.down (issues.by_priority)) 20 0
+  if found == 0
+    why:bytes = p.error db
+    println "query failed: {why}"
+    exit 1
+  end
+  rows:vec = found
+  for n 0 (vec_len rows)
+    i:issues.Issue = rows[n]
+    title:bytes = i.title
+    println "{title}"
+  end
+  # find]
+
+  # [render
+  sql = bytes_new 128
+  values = vec_new 2
+  p.render sql values want
+  println "{sql}"
+  # render]
+
+  first:issues.Issue = rows[0]
+  second:issues.Issue = rows[1]
+  first.status = 2
+  second.status = 2
+  # [transaction
+  t = p.begin db
+  if t == 0
+    exit 1
+  end
+  both_saved = (issues.save t first) && (issues.save t second)
+  if both_saved
+    p.commit t
+  else
+    p.rollback t
+  end
+  # transaction]
+  moved:vec = issues.all db (p.both (issues.project_is r.key) (issues.status_is 2))
+  println "moved {vec_len moved}"
+  p.close db
+  return 0

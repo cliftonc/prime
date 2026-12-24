@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>How it works | prime</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="How a table declaration becomes a query, and which part of prime does what.">
+<meta name="theme-color" content="#050907">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="frame mast">
+<a class="wordmark" href="index.html" aria-label="prime docs, start page"><svg viewBox="0 0 514 100" aria-hidden="true"><g fill="var(--green)"><path d="M0 0H20V100H0Z"/><path d="M28 0H64L80 16V50L64 66H28V47H53L60 40V26L53 19H28Z"/>
+<path d="M102 0H122V100H102Z"/><path d="M130 0H166L182 16V48L168 62L186 100H164L148 66H130V47H155L162 40V26L155 19H130Z"/>
+<path d="M208 0H228V100H208Z"/><path d="M254 100V0H274L306 42L338 0H358V100H338V33L306 74L274 33V100Z"/>
+<path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
+<a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
+<a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html" aria-current="page">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+</header>
+
+<div class="frame shell">
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html" aria-current="page">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#the-path-of-a-query">The path of a query</a></li><li><a href="#what-primegen-writes">What primegen writes</a></li><li><a href="#filters-are-values">Filters are values</a></li><li><a href="#the-pool-asks-first">The pool asks first</a></li><li><a href="#transactions">Transactions</a></li><li><a href="#when-something-fails">When something fails</a></li></ul></nav>
+<main id="content" tabindex="-1">
+<section><p class="label">How it works</p><h1>From a declaration to a row</h1><p class="lead">Your table file becomes plain UltraLang code. That code builds a query, asks a set of rules for permission, and only then writes to the socket.</p></section>
+<section class="flow" aria-labelledby="the-path-of-a-query"><h2 id="the-path-of-a-query">The path of a query</h2>
+<ol class="route">
+<li><code>tables.prime</code><strong>Declaration</strong>You list tables and columns.</li>
+<li><code>issues.ultra</code><strong>Generated module</strong>Holds the struct, the finders and the filters.</li>
+<li><code>pool.ultra</code><strong>Pool rules</strong>Decide if this connection may act now.</li>
+<li><code>wire.ultra</code><strong>Wire</strong>Exchanges bytes with Postgres.</li>
+</ol>
+<p>The last three are UltraLang source you can open and read. prime talks to Postgres directly over a TCP socket and needs no C client library.</p>
+</section>
+<section class="flow" aria-labelledby="what-primegen-writes"><h2 id="what-primegen-writes">What primegen writes</h2>
+<p>For <code>table issues</code> you get a module called <code>issues</code> with a struct called <code>Issue</code>, and functions such as <code>issues.find</code> and <code>issues.save</code>. This is the whole of <code>save</code>:</p>
+<figure class="code" data-from="examples/tracker/schema/issues.ultra~"><figcaption><span>schema/issues.ultra</span></figcaption><pre tabindex="0"><code><span class="k">io</span> save (db, i:Issue) <span class="c"># @effects(read,write,alloc,io,state)</span>
+  ps = vec_new <span class="n">5</span>
+  p.param_int ps i.project
+  p.param_text ps i.title
+  p.param_int ps i.status
+  p.param_int ps i.priority
+  p.param_int ps i.key
+  sql = bytes_new <span class="n">97</span>
+  bytes_push sql <span class="s">"update \"</span>issues\<span class="s">" set \"</span>project\<span class="s">" = $1, \"</span>title\<span class="s">" = $2, \"</span>status\<span class="s">" = $3, \"</span>priority\<span class="s">" = $4 where \"</span>key\<span class="s">" = $5"</span>
+  <span class="k">return</span> (_one db sql ps <span class="s">"issues: no row with this key to save"</span>)</code></pre></figure>
+<p>The struct’s name is the singular of the table’s. When the guess is wrong, name it yourself with <code>table issues as Issue</code>.</p>
+<p>The same declaration always produces the same files, so you can commit them and read the differences in review. <code>primegen</code> stops with the file, the line and the reason if it meets an unknown type or a name that UltraLang or Postgres keeps for itself. It won’t overwrite a file it didn’t write.</p>
+</section>
+<section class="flow" aria-labelledby="filters-are-values"><h2 id="filters-are-values">Filters are values</h2>
+<p><code>issues.status_is 1</code> doesn’t touch the database. It returns a small value that describes a condition, and <code>p.both</code> and <code>p.either</code> combine those values into larger ones. You can build a filter in one function and pass it to another.</p>
+<p>You can also print the SQL a filter turns into. Here <code>want</code> is the filter from the Start page.</p>
+<figure class="code" data-copy data-from="tests/docs/parts.ultra#render"><figcaption><span>Look at a filter</span></figcaption><pre tabindex="0"><code>sql = bytes_new <span class="n">128</span>
+values = vec_new <span class="n">2</span>
+p.render sql values want
+<span class="k">println</span> <span class="s">"{sql}"</span></code></pre></figure>
+<figure class="code" data-output="render"><figcaption><span>What it prints</span></figcaption><pre tabindex="0"><code>("status" = $1 and "priority" &gt; $2)</code></pre></figure>
+<p>The numbers 1 and 2 went into <code>values</code>, and Postgres receives that list separately from the SQL. A title containing a quote mark, or a whole <code>drop table</code> statement, arrives as text and stays text. If a filter is missing or broken, it matches no rows.</p>
+</section>
+<section class="flow" aria-labelledby="the-pool-asks-first"><h2 id="the-pool-asks-first">The pool asks first</h2>
+<p>prime opens up to eight connections, one at a time as they are needed, and lends one out for each query or transaction. The rules for lending are UltraLang transitions, and this is the one for sending on connection 0:</p>
+<figure class="code" data-from="lib/prime/pool.ultra~"><figcaption><span>lib/prime/pool.ultra</span></figcaption><pre tabindex="0"><code><span class="k">tx</span> SEND_0 (who:<span class="n">1</span>..<span class="n">2</span>, ticket:<span class="n">1</span>..<span class="n">2</span>) <span class="c"># @effects(state)</span>
+  <span class="k">guard</span> ticket == <span class="n">1</span> || ticket == <span class="n">2</span>
+  <span class="k">guard</span> phase0 == <span class="n">3</span>
+  <span class="k">guard</span> owner0 == who
+  <span class="k">guard</span> asked0 == <span class="n">0</span>
+  early0 = early0 | (phase0 == <span class="n">1</span>)
+  reused0 = reused0 | (phase0 == <span class="n">0</span>)
+  intruder0 = intruder0 | (phase0 == <span class="n">3</span> &amp;&amp; owner0 != who)
+  wrong0 = wrong0 | (asked0 != <span class="n">0</span>)
+  asked0 = ticket
+  <span class="n">1</span></code></pre></figure>
+<p>A <code>guard</code> that isn’t met makes the transition return 0 and change nothing. The lines that follow the guards record whether a rule was ever broken, which is what the checker looks for. Before any query reaches the socket, the wire code asks:</p>
+<figure class="code" data-from="lib/prime/wire.ultra~"><figcaption><span>lib/prime/wire.ultra</span></figcaption><pre tabindex="0"><code><span class="k">if</span> (POOL_SEND c.slot (_who lease) ticket) == <span class="n">0</span>
+  <span class="k">return</span> (prime_say err <span class="s">"this connection cannot take a query now"</span>)
+<span class="k">end</span></code></pre></figure>
+<p>Those are the transitions <code>ultra check</code> explores, so the checked rules and the running rules are one piece of code. <a href="proof.html">Proof</a> covers what that does and doesn’t tell you.</p>
+<h3>Tickets</h3>
+<p>Each query takes a ticket when it is sent. A result is accepted only if it carries the ticket that connection is waiting for. Tickets alternate between 1 and 2, which is enough to tell a query from the one before it.</p>
+</section>
+<section class="flow" aria-labelledby="transactions"><h2 id="transactions">Transactions</h2>
+<p><code>p.begin</code> reserves one connection and returns a handle you can use anywhere you would use <code>db</code>.</p>
+<figure class="code" data-copy data-from="tests/docs/parts.ultra#transaction"><figcaption><span>Save two issues together</span></figcaption><pre tabindex="0"><code>t = p.begin db
+<span class="k">if</span> t == <span class="n">0</span>
+  <span class="k">exit</span> <span class="n">1</span>
+<span class="k">end</span>
+both_saved = (issues.save t first) &amp;&amp; (issues.save t second)
+<span class="k">if</span> both_saved
+  p.commit t
+<span class="k">else</span>
+  p.rollback t
+<span class="k">end</span></code></pre></figure>
+<p>A connection with an open transaction can’t go back to the pool. Eight unfinished transactions use up all eight connections, and the next query fails with a message saying so.</p>
+</section>
+<section class="flow" aria-labelledby="when-something-fails"><h2 id="when-something-fails">When something fails</h2>
+<p>prime reports failure in the return value and keeps the reason on the handle. Calls that return a list or a struct give you 0. Calls that change data give you 1 or 0. Then <code>p.error db</code> holds the message, and it is empty after a call that worked.</p>
+<p>A missing row isn’t an error. <code>issues.find</code> returns 0 for it with <code>p.ok db</code> still 1, which is how you tell it from a failed query.</p>
+<p>Saving and removing must affect exactly one row. If somebody else deleted the issue you were editing, <code>issues.save</code> returns 0, so the lost edit doesn’t pass as a success.</p>
+<p>If the server sends something malformed, prime closes that connection and opens a new one for the next query.</p>
+</section>
+<div class="next"><a href="index.html">Back: Start</a><a href="choices.html">Next: Choices</a></div>
+</main>
+</div>
+<footer><div class="frame">
+<p><strong>prime is an independent library. It is not an official UltraLang project.</strong> Its <a href="https://github.com/cliftonc/prime">source is on GitHub</a>, under the MIT licence. UltraLang is made by its own authors at <a href="https://github.com/leostera/ultralang">github.com/leostera/ultralang</a>.</p>
+<p>Set in <a href="assets/fonts/Inter-LICENSE.txt">Inter</a>, <a href="assets/fonts/Oswald-OFL.txt">Oswald</a> and <a href="assets/fonts/IBMPlexMono-LICENSE.txt">IBM Plex Mono</a>, each under the SIL Open Font License.</p>
+</div></footer>
+</body>
+</html>

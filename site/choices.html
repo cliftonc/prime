@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Choices | prime</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Why prime does not copy Drizzle, why it is not SQL-first, and how it compares with UltraSQL.">
+<meta name="theme-color" content="#050907">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="frame mast">
+<a class="wordmark" href="index.html" aria-label="prime docs, start page"><svg viewBox="0 0 514 100" aria-hidden="true"><g fill="var(--green)"><path d="M0 0H20V100H0Z"/><path d="M28 0H64L80 16V50L64 66H28V47H53L60 40V26L53 19H28Z"/>
+<path d="M102 0H122V100H102Z"/><path d="M130 0H166L182 16V48L168 62L186 100H164L148 66H130V47H155L162 40V26L155 19H130Z"/>
+<path d="M208 0H228V100H208Z"/><path d="M254 100V0H274L306 42L338 0H358V100H338V33L306 74L274 33V100Z"/>
+<path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
+<a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
+<a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html" aria-current="page">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+</header>
+
+<div class="frame shell">
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html" aria-current="page">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#why-it-isn-t-a-copy-of-drizzle">Why it isn’t a copy of Drizzle</a></li><li><a href="#why-it-isn-t-sql-first">Why it isn’t SQL-first</a></li><li><a href="#how-it-compares-with-ultrasql">How it compares with UltraSQL</a></li><li><a href="#why-the-code-is-generated">Why the code is generated</a></li><li><a href="#why-you-copy-the-library-in">Why you copy the library in</a></li><li><a href="#why-every-connection-has-its-own-rules">Why every connection has its own rules</a></li></ul></nav>
+<main id="content" tabindex="-1">
+<section><p class="label">Choices</p><h1>Why it looks like this</h1><p class="lead">prime began as a plan to copy Drizzle. Most of what makes Drizzle pleasant turned out to depend on TypeScript, so the design went another way.</p></section>
+<section class="flow" aria-labelledby="why-it-isn-t-a-copy-of-drizzle"><h2 id="why-it-isn-t-a-copy-of-drizzle">Why it isn’t a copy of Drizzle</h2>
+<p><a href="https://orm.drizzle.team">Drizzle</a> describes tables as TypeScript objects and lets the compiler work out the type of every query from them. You chain methods and the editor knows what comes back.</p>
+<p>UltraLang has neither type inference of that kind nor method chaining. A port would have kept the look of Drizzle and lost the checking behind it. We kept the idea of declaring tables once and having everything follow from the declaration.</p>
+</section>
+<section class="flow" aria-labelledby="why-it-isn-t-sql-first"><h2 id="why-it-isn-t-sql-first">Why it isn’t SQL-first</h2>
+<p><a href="https://www.hugsql.org">HugSQL</a> for Clojure, <a href="https://sqlc.dev">sqlc</a> for Go and <a href="https://github.com/giacomocavalieri/squirrel">Squirrel</a> for Gleam share a good idea: write the SQL yourself in a file and call it as a function. We considered building prime that way.</p>
+<p>We turned it down because the goal was to work with the database in Ultra’s own terms. Loading an issue, changing its status and saving it should read like any other Ultra code. The cost is real. If your work is mostly reports with joins and grouping, a SQL-first tool suits you better, and prime can’t do those queries at all.</p>
+</section>
+<section class="flow" aria-labelledby="how-it-compares-with-ultrasql"><h2 id="how-it-compares-with-ultrasql">How it compares with UltraSQL</h2>
+<p><a href="https://ultra.leostera.dev/examples/ultrasql/">UltraSQL</a> is one of the UltraLang project’s own examples, and the two are easy to confuse. UltraSQL is a database engine that runs inside your program. prime is a client for a Postgres server that runs beside it.</p>
+<p>You talk to UltraSQL by sending SQL text. It can join tables and group rows, which prime can’t. It has no parameters, though: it rejected <code>$1</code> when we tried it, so values have to be written into the SQL. prime writes the SQL for you and always sends values separately.</p>
+<p>Both have a checked model of transactions, with different jobs. UltraSQL's has 22 states and runs alongside the engine. We changed its begin rule to refuse every time, and transactions still began, rolled back and committed, because ordinary code in the engine does the protecting. The model describes the engine, which suits an example meant for reading. prime’s rules decide whether a query is sent at all, because they guard connections that several callers share.</p>
+<p>Pick UltraSQL for a small database with no server to run. Pick prime when the data already lives in Postgres, or when other programs need it too. We compared them at commit <code>19559b0f</code>.</p>
+</section>
+<section class="flow" aria-labelledby="why-the-code-is-generated"><h2 id="why-the-code-is-generated">Why the code is generated</h2>
+<p>UltraLang has no macros, so a library can’t create a function called <code>status_is</code> while your program compiles. Something has to write it down first, and <code>primegen</code> is that something.</p>
+<p>The alternative was one general function that takes a column name as text. A misspelled column would then fail only when the query ran. With generated names, <code>issues.statsu_is</code> doesn’t exist and the build stops there.</p>
+<p>Column names are where the help stops. A key is a plain number to UltraLang, so if you pass a project’s key where an issue’s key belongs, nothing will object until you see the wrong row.</p>
+</section>
+<section class="flow" aria-labelledby="why-you-copy-the-library-in"><h2 id="why-you-copy-the-library-in">Why you copy the library in</h2>
+<p>UltraLang has no package registry and no equivalent of npm. Libraries are folders of source under <code>lib</code>. Copying prime into <code>lib/prime</code> fixes the version you use, keeps it in your own history and lets you read it when something looks odd.</p>
+<p>You also have to update it yourself, by copying the folder again.</p>
+</section>
+<section class="flow" aria-labelledby="why-every-connection-has-its-own-rules"><h2 id="why-every-connection-has-its-own-rules">Why every connection has its own rules</h2>
+<p>The first draft kept all the connections in one table, with one set of transitions for the lot. Each added connection multiplied the number of combinations, and the checker gave up before it had seen them all.</p>
+<p>Now a script writes out the same rules eight times, once per connection. <code>pool.ultra</code> is long and repetitive as a result. No rule involves two connections at once, so the checker can take each one separately, and 600 states cover all eight.</p>
+</section>
+<div class="next"><a href="how-it-works.html">Back: How it works</a><a href="reference.html">Next: Reference</a></div>
+</main>
+</div>
+<footer><div class="frame">
+<p><strong>prime is an independent library. It is not an official UltraLang project.</strong> Its <a href="https://github.com/cliftonc/prime">source is on GitHub</a>, under the MIT licence. UltraLang is made by its own authors at <a href="https://github.com/leostera/ultralang">github.com/leostera/ultralang</a>.</p>
+<p>Set in <a href="assets/fonts/Inter-LICENSE.txt">Inter</a>, <a href="assets/fonts/Oswald-OFL.txt">Oswald</a> and <a href="assets/fonts/IBMPlexMono-LICENSE.txt">IBM Plex Mono</a>, each under the SIL Open Font License.</p>
+</div></footer>
+</body>
+</html>
