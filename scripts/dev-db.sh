@@ -1,12 +1,13 @@
 #!/bin/sh
-# A throwaway Postgres for tests. Trust login, 127.0.0.1 only.
+# A throwaway Postgres for tests. 127.0.0.1 only, and anyone may log in as any
+# user, except that prime_scram and prime_clear need a password if created.
 #
 #   dev-db.sh start <port> <dir>   create a cluster in <dir> and start it
 #   dev-db.sh stop <dir>           stop it and delete <dir>
 #
 # <dir> must not exist yet. stop only acts on a folder that start made.
 set -eu
-usage() { sed -n '2,8p' "$0" >&2; exit 2; }
+usage() { sed -n '2,9p' "$0" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 find_tool() {
   if [ -n "${PG_BIN:-}" ]; then echo "$PG_BIN/$1"; else command -v "$1"; fi
@@ -28,6 +29,11 @@ unix_socket_directories = ''
 port = $port
 fsync = off
 CONF
+  hba=$dir/data/pg_hba.conf
+  mv "$hba" "$hba.was"
+  { echo "host all prime_scram 127.0.0.1/32 scram-sha-256"
+    echo "host all prime_clear 127.0.0.1/32 password"
+    cat "$hba.was"; } >"$hba"
   LC_ALL=C "$(find_tool pg_ctl)" -D "$dir/data" -l "$dir/server.log" -w start >/dev/null \
     || { cat "$dir/server.log" >&2; exit 1; }
   "$(find_tool createdb)" -h 127.0.0.1 -p "$port" -U prime prime

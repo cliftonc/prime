@@ -1,0 +1,333 @@
+# Reading the SQL in a change file far enough to know how it must be run: where
+# each statement ends, and what its first words are. Postgres still judges the
+# SQL itself, and apply.ultra checks afterwards that the transaction survived.
+
+# alone     1 if the first line asks to run outside a transaction
+# count     how many statements it holds
+# ends_tx   line of the first statement that begins or ends a transaction, or 0
+# word      that statement's first word
+# unfinished  line of the first part still to be written by hand, or 0
+# misplaced   line of an "outside a transaction" that isn't the first, or 0
+struct Script (alone, count, ends_tx, word, unfinished, misplaced)
+
+io ALONE () # @effects(read)
+  return "-- outside a transaction"
+
+io BY_HAND () # @effects(read)
+  return "-- WRITE BY HAND"
+
+# 1 if the n bytes at p start with the literal s.
+io _starts (p, n, s) # @effects(read)
+  k = mem_find_u8 s 256 0
+  if n < k
+    return 0
+  end
+  return (mem_eq p s k)
+
+# Length without spaces at the end.
+io _trimmed (p, n) # @effects(read)
+  while n > 0 && (ptr_read_u8 p (n - 1)) <= ' '
+    n -= 1
+  end
+  return n
+
+io _read_marks (s:Script, body:bytes) # @effects(read,write)
+  line = 0
+  for_lines p l in body
+    line += 1
+    full = mem_find_u8 (ALONE) 256 0
+    if (_trimmed p l) == full && (_starts p l (ALONE)) == 1
+      if line == 1
+        s.alone = 1
+      elif s.misplaced == 0
+        s.misplaced = line
+      end
+    end
+    if (_starts p l (BY_HAND)) == 1 && s.unfinished == 0
+      s.unfinished = line
+    end
+  end
+  return 0
+
+io _letter (c) # @effects(pure)
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128
+
+io _word_part (c) # @effects(pure)
+  return (_letter c) || (c >= '0' && c <= '9') || c == '$'
+
+# Just past the quoted text that opens at i. slashes is 1 where a backslash
+# protects the next character.
+io _past_quote (b:bytes, i, quote, slashes) # @effects(read)
+  n = bytes_len b
+  i += 1
+  while i < n
+    c = b[i]
+    i += 1
+    if c == '\\' && slashes == 1
+      i += 1
+    elif c == quote
+      if i >= n || b[i] != quote
+        return i
+      end
+      i += 1
+    end
+  end
+  return n
+
+# Just past a comment in /* */, which may hold others.
+io _past_block (b:bytes, i) # @effects(read)
+  n = bytes_len b
+  deep = 1
+  i += 2
+  while i < n && deep > 0
+    k = i + 1
+    if b[i] == '/' && k < n && b[k] == '*'
+      deep += 1
+      i += 2
+    elif b[i] == '*' && k < n && b[k] == '/'
+      deep -= 1
+      i += 2
+    else
+      i += 1
+    end
+  end
+  return i
+
+# Just past the text that opens with $$ or $name$ at i, or i if none does.
+io _past_dollar (b:bytes, i) # @effects(read)
+  n = bytes_len b
+  k = i + 1
+  while k < n && b[k] != '$'
+    first = k == i + 1
+    digit = b[k] >= '0' && b[k] <= '9'
+    if (_letter b[k]) == 0 && (digit == 0 || first == 1)
+      return i
+    end
+    k += 1
+  end
+  if k >= n
+    return i
+  end
+  tag = k + 1 - i
+  from_here = k + 1
+  hit = mem_find ((bytes_ptr b) + from_here) (n - from_here) ((bytes_ptr b) + i) tag
+  if hit < 0
+    return n
+  end
+  return from_here + hit + tag
+
+io _is (w:bytes, s) # @effects(read)
+  return (str_eq (bytes_ptr w) (bytes_len w) s (mem_find_u8 s 256 0))
+
+io _controls_tx (words:vec) # @effects(read)
+  n = vec_len words
+  if n == 0
+    return 0
+  end
+  a:bytes = words[0]
+  if _is a "begin" || _is a "start" || _is a "commit" || _is a "end" || _is a "abort"
+    return 1
+  end
+  if n > 1
+    b:bytes = words[1]
+    if _is a "prepare"
+      return (_is b "transaction")
+    end
+    # rollback to a savepoint stays inside the transaction.
+    if _is a "rollback"
+      if _is b "to"
+        return 0
+      end
+      if n > 2
+        c:bytes = words[2]
+        if (_is b "work" || _is b "transaction") && _is c "to"
+          return 0
+        end
+      end
+    end
+  end
+  return (_is a "rollback")
+
+io read_script (body:bytes) # @effects(read,write,alloc)
+  s:Script = alloc Script
+  s.alone = 0
+  s.count = 0
+  s.ends_tx = 0
+  s.word = 0
+  s.unfinished = 0
+  s.misplaced = 0
+  _read_marks s body
+  n = bytes_len body
+  words = vec_new 3
+  i = 0
+  line = 1
+  counted = 0
+  # Something other than spaces and comments since the last statement ended.
+  open = 0
+  began = 1
+  parens = 0
+  # How deep we are in a function body written as begin atomic ... end.
+  atomic = 0
+  last_begin = 0
+  while i <= n
+    c = ';'
+    if i < n
+      c = body[i]
+    end
+    k = i + 1
+    next_c = 0
+    if k < n
+      next_c = body[k]
+    end
+    if i < n && c <= ' '
+      i += 1
+      continue
+    end
+    if c == '-' && next_c == '-'
+      while i < n && body[i] != '\n' && body[i] != '\r'
+        i += 1
+      end
+      continue
+    end
+    if c == '/' && next_c == '*'
+      i = _past_block body i
+      continue
+    end
+    if c == ';' && (i == n || (parens <= 0 && atomic == 0))
+      if open == 1
+        s.count += 1
+        if s.ends_tx == 0 && (_controls_tx words) == 1
+          while counted < began
+            if body[counted] == '\n'
+              line += 1
+            end
+            counted += 1
+          end
+          s.ends_tx = line
+          s.word = words[0]
+        end
+      end
+      open = 0
+      words = vec_new 3
+      parens = 0
+      last_begin = 0
+      i += 1
+      continue
+    end
+    if open == 0
+      open = 1
+      began = i
+    end
+    if c == '\''
+      i = _past_quote body i '\'' 0
+    elif c == '"'
+      i = _past_quote body i '"' 0
+    elif (c == 'e' || c == 'E') && next_c == '\''
+      i = _past_quote body k '\'' 1
+    elif c == '$'
+      past = _past_dollar body i
+      if past == i
+        past = i + 1
+      end
+      i = past
+    elif (_word_part c) == 1
+      w = bytes_new 16
+      while i < n && (_word_part body[i]) == 1
+        ch = body[i]
+        if ch >= 'A' && ch <= 'Z'
+          ch += 32
+        end
+        bytes_push_u8 w ch
+        i += 1
+      end
+      if vec_len words < 3
+        vec_push words w
+      end
+      first:bytes = words[0]
+      if _is first "create"
+        if atomic == 0
+          if _is w "atomic" && last_begin == 1
+            atomic = 1
+          end
+        elif _is w "case" || _is w "begin"
+          atomic += 1
+        elif _is w "end"
+          atomic -= 1
+        end
+        last_begin = _is w "begin"
+      end
+    else
+      if c == '('
+        parens += 1
+      elif c == ')'
+        parens -= 1
+      end
+      i += 1
+    end
+  end
+  return s
+
+# ---- Tests ----
+
+io _text (s) # @effects(read,write,alloc)
+  b = bytes_new 64
+  bytes_push b s (mem_find_u8 s 65536 0)
+  return b
+
+io _count (s) # @effects(read,write,alloc)
+  r:Script = read_script (_text s)
+  return r.count
+
+# Line of the first statement that touches the transaction.
+io _tx_line (s) # @effects(read,write,alloc)
+  r:Script = read_script (_text s)
+  return r.ends_tx
+
+test statements_are_counted
+  assert_eq (_count "") 0
+  assert_eq (_count " -- only; a comment\n/* and; /* one */ more; */ ;; ") 0
+  assert_eq (_count "select 1") 1
+  assert_eq (_count "select 1; select 2;") 2
+  assert_eq (_count "select ';', \"a;b\", 'it''s;' ; select 2") 2
+  assert_eq (_count "select E'\\';' ; select 2") 2
+  assert_eq (_count "select 'a\\'; select 2") 2
+  assert_eq (_count "do $$ begin; a; b; end $$; select 1") 2
+  assert_eq (_count "do $x$ a; $$ b; $y$ $x$; select $1; select a$b$c; select 3") 4
+  assert_eq (_count "create rule r as on insert to t do (select 1; select 2); select 3") 2
+  assert_eq (_count "create function f() returns int begin atomic select case when true then 1 end; select 2; end; select 3") 2
+  assert_eq (_count "select 'never closed; select 2") 1
+  assert_eq (_count "select $$never closed; select 2") 1
+end
+
+test statements_that_touch_the_transaction
+  assert_eq (_tx_line "create table t (a int);\ninsert into t values (1);") 0
+  assert_eq (_tx_line "select 1;\n\n  commit;\nselect 2") 3
+  assert_eq (_tx_line "CoMMit") 1
+  assert_eq (_tx_line "select 1; /* x */ -- y\n end work") 2
+  assert_eq (_tx_line "begin; select 1") 1
+  assert_eq (_tx_line "start transaction") 1
+  assert_eq (_tx_line "abort") 1
+  assert_eq (_tx_line "rollback") 1
+  assert_eq (_tx_line "rollback and chain") 1
+  assert_eq (_tx_line "rollback work") 1
+  assert_eq (_tx_line "prepare transaction 'x'") 1
+  assert_eq (_tx_line "prepare x as select 1") 0
+  assert_eq (_tx_line "savepoint a; rollback to a; rollback work to savepoint a; release a") 0
+  assert_eq (_tx_line "do $$ begin commit; end $$; select 'commit;'; select \"commit\"") 0
+  assert_eq (_tx_line "create function f() returns int begin atomic select 1; end; select 1") 0
+  assert_eq (_tx_line "create function f() returns int begin atomic select 1; end;\ncommit") 2
+  assert_eq (_tx_line "comment on table t is 'x'; -- commit;\nselect commit from t") 0
+end
+
+test marks_are_found
+  a:Script = read_script (_text "-- outside a transaction  \r\nvacuum")
+  assert_eq a.alone 1
+  assert_eq a.misplaced 0
+  b:Script = read_script (_text "\n-- outside a transaction\nvacuum")
+  assert_eq b.alone 0
+  assert_eq b.misplaced 2
+  c:Script = read_script (_text "-- outside a transaction, please\nselect 1;\n-- WRITE BY HAND: x")
+  assert_eq c.alone 0
+  assert_eq c.misplaced 0
+  assert_eq c.unfinished 3
+end

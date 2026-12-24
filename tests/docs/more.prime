@@ -1,0 +1,10 @@
+table projects
+  key   int   primary
+  name  text
+
+table issues
+  key      int   primary
+  project  int   references projects
+  parent   int   maybe references issues
+  title    text
+  due      time  maybe

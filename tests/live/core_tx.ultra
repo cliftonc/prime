@@ -89,6 +89,32 @@ test transaction_words_cannot_get_around_the_rules
   p.close db
 end
 
+test scripts_follow_the_same_rules
+  db = live_open
+  assert (live_fresh db "core_x")
+  assert (p.prime_script db (p.lit "insert into core_x (n, b, t) values (1, true, 'a'); select null, * from core_x; ;") 0)
+  assert_eq (live_count db "core_x") 1
+  # Without a transaction Postgres undoes the whole script.
+  assert_eq (p.prime_script db (p.lit "delete from core_x; select 1/0") 0) 0
+  assert (live_says db "division by zero (SQLSTATE 22012)")
+  assert_eq (live_count db "core_x") 1
+  assert_eq (p.prime_script db (p.lit "select 1; select 2") 1) 0
+  assert (live_says db "SQLSTATE 42601")
+  assert (p.prime_script db (p.lit "vacuum core_x") 1)
+  assert_eq (p.prime_script db (p.lit "begin") 0) 0
+  assert (live_says db "left open")
+  db2 = live_open
+  t = p.begin db2
+  assert (p.prime_script t (p.lit "delete from core_x; select 1") 0)
+  assert_eq (p.prime_script t (p.lit "select 1") 1) 0
+  assert (live_says t "outside a transaction")
+  assert_eq (live_count db2 "core_x") 1
+  assert (p.commit t)
+  assert_eq (live_count db2 "core_x") 0
+  p.close db
+  p.close db2
+end
+
 test eight_connections_and_no_more
   db = live_open
   held = vec_new 8

@@ -1,4 +1,4 @@
-# expect 4: unknown modifier; use primary or references <table>, not "null"
+# expect 4: unknown modifier; use primary, maybe, references <table>, starts <value> or was <old name>, not "null"
 table things
   key int primary
   name text null

@@ -80,13 +80,6 @@ test messages_split_into_single_bytes
   p.close db2
 end
 
-test passwords_are_not_supported_yet
-  assert (_refused "auth_clear" "asks for a password, which prime does not support yet")
-  assert (_refused "auth_md5" "asks for a password, which prime does not support yet")
-  assert (_refused "auth_sasl" "asks for a password, which prime does not support yet")
-  assert (_refused "auth_gss" "login method is not supported yet")
-end
-
 test bad_logins
   assert (_refused "login_eof" "closed the connection during login")
   assert (_refused "login_cut" "closed the connection during login")
@@ -130,6 +123,64 @@ test malformed_answers
   assert (_fails "bad_error" "malformed error")
   assert (_fails "copy" "COPY is not supported")
   assert (_fails "null" "contains NULL")
+end
+
+# The same for a script, sent alone or as one that may hold several statements.
+# Its rows are dropped without looking inside them.
+io _script (name, alone, want) # @effects(read,write,alloc,io,state,trap)
+  db = _open (p.lit name)
+  if (p.ok db) == 0
+    return 0
+  end
+  done = p.prime_script db (p.lit "select 1") alone
+  good = 0
+  if want == 0
+    good = done == 1 && (p.ok db)
+  else
+    good = done == 0 && (_says db want)
+  end
+  p.close db
+  if good == 0
+    n:bytes = p.lit name
+    println "    in {n}, alone {alone}"
+  end
+  return good
+
+test scripts_read_every_answer_to_its_end
+  for alone 0 2
+    assert (_script "ok" alone 0)
+    assert (_script "null" alone 0)
+    assert (_script "notices" alone 0)
+    assert (_script "two_results" alone 0)
+    assert (_script "drop" alone "may or may not have run")
+    assert (_script "drop_mid_row" alone "may or may not have run")
+    assert (_script "drop_before_ready" alone "may or may not have run")
+    assert (_script "huge" alone "16 MB limit")
+    assert (_script "short_length" alone "malformed message")
+    assert (_script "garbage" alone "malformed message")
+    assert (_script "no_result" alone "malformed reply")
+    assert (_script "bad_status" alone "malformed reply")
+    assert (_script "bad_ready" alone "malformed reply")
+    assert (_script "bad_tag_text" alone "malformed reply")
+    assert (_script "row_after_error" alone "malformed reply")
+    assert (_script "bad_error" alone "malformed error")
+    assert (_script "copy" alone "COPY is not supported")
+    assert (_script "fatal" alone "terminating connection (SQLSTATE 57P01)")
+  end
+end
+
+# Whatever the old connection held went with it, so this must not reconnect.
+test a_script_never_opens_a_new_connection
+  db = _open (p.lit "closes_after")
+  assert (p.prime_script db (p.lit "select 1") 0)
+  _nap 50
+  assert_eq (p.prime_script db (p.lit "select 1") 0) 0
+  assert (_says db "nothing was sent")
+  assert_eq (p.prime_script db (p.lit "select 1") 1) 0
+  assert (_says db "nothing was sent")
+  p.close db
+  assert_eq (p.prime_script db (p.lit "select 1") 0) 0
+  assert (_says db "closed")
 end
 
 test notices_are_ignored
@@ -230,6 +281,18 @@ end
 test damaged_answers_never_crash
   for s 0 700
     assert (_fuzz "fuzz" s)
+  end
+end
+
+test damaged_answers_to_scripts_never_crash
+  for s 0 300
+    name = p.lit "fuzz"
+    bytes_push_i64 name (1000 + s)
+    db = _open name
+    done = p.prime_script db (p.lit "a; b") 0
+    e:bytes = p.error db
+    assert (done == 1 || (bytes_len e) > 0)
+    p.close db
   end
 end
 

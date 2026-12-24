@@ -1,0 +1,68 @@
+# Samples for optional columns, times, related rows, passwords and time limits.
+# run.sh runs this whole file; the site shows the marked parts.
+use prime as p
+use ./schema/store as store
+use ./schema/projects as projects
+use ./schema/issues as issues
+
+io add_project (db, name:bytes) # @effects(read,write,alloc,io,state)
+  r:projects.Project = projects.fresh
+  r.name = name
+  projects.add db r
+  i:issues.Issue = issues.fresh
+  i.project = r.key
+  i.title = p.lit "First"
+  issues.add db i
+  i.title = p.lit "Second"
+  issues.add db i
+  return r.key
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  # [open
+  at:p.Server = p.server "127.0.0.1" 5432 "prime_scram" "more"
+  at.password = env_get "PGPASSWORD"
+  at.limit_ms = 5000
+  db = store.open_at at
+  # open]
+  if (p.ok db) == 0
+    why:bytes = p.error db
+    println "{why}"
+    exit 1
+  end
+  add_project db (p.lit "Bread")
+  last = add_project db (p.lit "Garden")
+
+  # [due
+  i:issues.Issue = issues.find db 1
+  issues.set_due i (p.time_from (p.lit "2027-03-01T09:00:00Z"))
+  issues.save db i
+
+  soon = issues.all db (issues.due_under (p.time_from (p.lit "2027-04-01T00:00:00Z")))
+  undated = issues.all db (issues.due_missing)
+  # due]
+  a:vec = soon
+  b:vec = undated
+  println "{vec_len a} soon, {vec_len b} undated"
+
+  # [related
+  found:vec = projects.all db (p.everything)
+  rows = issues.all db (issues.project_in (projects.keys found))
+  for n 0 (vec_len found)
+    r:projects.Project = found[n]
+    mine:vec = issues.with_project rows r.key
+    name:bytes = r.name
+    println "{name}: {vec_len mine} issues"
+  end
+  # related]
+
+  # [parents
+  owners = projects.all db (projects.key_in (issues.project_keys rows))
+  # parents]
+  o:vec = owners
+  println "{vec_len o} owners"
+  issues.clear_due i
+  issues.save db i
+  c:vec = issues.all db (issues.due_missing)
+  println "{vec_len c} undated"
+  p.close db
+  return 0

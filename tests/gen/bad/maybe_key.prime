@@ -1,0 +1,4 @@
+# expect 3: a primary key always has a value; remove maybe from "key"
+table things
+  key int maybe primary
+  name text

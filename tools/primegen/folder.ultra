@@ -1,0 +1,260 @@
+# Reading <outdir>/changes: the numbered change files, and tables.saved, which
+# is the declaration as it was when the last of them was written. Nothing here
+# writes a file or talks to a database.
+use ./parse
+
+# names, bodies, sums   one entry per change file, in order
+# after   the change file tables.saved belongs to, or 0 if there is none yet
+# mark    the checksum of tables.saved, or "none"
+# tables, ordered   what tables.saved declares, or 0
+struct Folder (path, names, bodies, sums, after, mark, tables, ordered)
+
+# What a tables.saved says about itself.
+struct Saved (after, from, mark)
+
+io joined (dir:bytes, name:bytes) # @effects(read,write,alloc)
+  b = bytes_new 128
+  bytes_push b dir
+  bytes_push_u8 b '/'
+  bytes_push b name
+  return b
+
+io text_of (s) # @effects(read,write,alloc)
+  b = bytes_new 64
+  put_lit b s
+  return b
+
+io ends_with (w:bytes, s) # @effects(read,write,alloc)
+  end_part:bytes = text_of s
+  k = bytes_len end_part
+  n = bytes_len w
+  if n < k
+    return 0
+  end
+  return (mem_cmp_ci ((bytes_ptr w) + (n - k)) k (bytes_ptr end_part) k) == 0
+
+# 0012_add_issues_due.sql
+io _good_name (w:bytes) # @effects(read,write,alloc)
+  n = bytes_len w
+  if n < 10 || n > 200 || w[4] != '_'
+    return 0
+  end
+  for i 0 4
+    if w[i] < '0' || w[i] > '9'
+      return 0
+    end
+  end
+  for k 5 (n - 4)
+    c = w[k]
+    good = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+    if good == 0 && c != '_' && c != '-'
+      return 0
+    end
+  end
+  tail = (bytes_ptr w) + (n - 4)
+  return (mem_eq tail ".sql" 4)
+
+io _number (w:bytes) # @effects(read,trap)
+  return (parse_i64 (bytes_ptr w) 4)
+
+# In order of name, which starts with the number.
+io _add_sorted (names:vec, w:bytes) # @effects(read,write,alloc)
+  vec_push names w
+  i = (vec_len names) - 1
+  while i > 0
+    b:bytes = names[i - 1]
+    if mem_cmp (bytes_ptr b) (bytes_len b) (bytes_ptr w) (bytes_len w) <= 0
+      return 0
+    end
+    names[i] = b
+    i -= 1
+    names[i] = w
+  end
+  return 0
+
+io _check_numbers (path:bytes, names:vec) # @effects(read,write,alloc,io,trap)
+  for i 0 (vec_len names)
+    w:bytes = names[i]
+    n = _number w
+    if n != i + 1
+      say = bytes_new 256
+      if i > 0
+        before:bytes = names[i - 1]
+        if (_number before) == n
+          bytes_push say before
+          bytes_push say " and "
+          bytes_push say w
+          bytes_push say " have the same number, so their order is unknown. If two branches both changed the tables, restore this folder as it is on the branch whose file ran first, then run primegen again on the merged declaration"
+          fail_with path 0 say
+        end
+      end
+      bytes_push say "expected number "
+      bytes_push_i64 say (i + 1)
+      bytes_push say " next, but found "
+      bytes_push say w
+      bytes_push say ". Restore the missing file, or give the new one the next number"
+      fail_with path 0 say
+    end
+  end
+  return 0
+
+io saved_path (path:bytes) # @effects(read,write,alloc)
+  return (joined path (text_of "tables.saved"))
+
+# The rest of the line that starts with s, or 0.
+io _line_after (text:bytes, s) # @effects(read,write,alloc)
+  k = mem_find_u8 s 64 0
+  for_lines p l in text
+    if l > k
+      if mem_eq p s k
+        w = bytes_new 64
+        bytes_push w (p + k) (l - k)
+        return w
+      end
+    end
+  end
+  return 0
+
+# Its checksum is the last line and covers everything before it, so an edit or a
+# merge can't go unnoticed. Returns 0 if it doesn't fit.
+io read_saved_marks (text:bytes) # @effects(read,write,alloc)
+  n = bytes_len text
+  tail = 9 + 64 + 1
+  if n < tail + 1
+    return 0
+  end
+  body = n - tail
+  if mem_eq ((bytes_ptr text) + body) "# check: " 9 == 0 || text[n - 1] != '\n' || text[body - 1] != '\n'
+    return 0
+  end
+  covered = bytes_new body
+  bytes_push covered (bytes_ptr text) body
+  sum:bytes = mem_sha256 covered
+  if mem_eq (bytes_ptr sum) ((bytes_ptr text) + body + 9) 64 == 0
+    return 0
+  end
+  s:Saved = alloc Saved
+  s.after = _line_after covered "# after: "
+  s.from = _line_after covered "# from: "
+  s.mark = sum
+  if s.after == 0 || s.from == 0
+    return 0
+  end
+  return s
+
+io read_folder (dir:bytes) # @effects(read,write,alloc,io,trap)
+  f:Folder = alloc Folder
+  path:bytes = joined dir (text_of "changes")
+  names = vec_new 16
+  bodies = vec_new 16
+  sums = vec_new 16
+  f.path = path
+  f.names = names
+  f.bodies = bodies
+  f.sums = sums
+  f.after = 0
+  f.mark = text_of "none"
+  f.tables = 0
+  f.ordered = 0
+  listing:bytes = dir_list path
+  if listing == 0
+    if path_stat path != -1
+      fail_at path 0 "cannot read this folder" 0
+    end
+    return f
+  end
+  for_lines p l in listing
+    w = bytes_new 64
+    if l > 0
+      bytes_push w p l
+    end
+    if w[0] != '.' && ends_with w ".sql" == 1
+      if _good_name w == 0
+        fail_at path 0 "a change file needs a name such as 0002_add_issues_due.sql, not" w
+      end
+      _add_sorted names w
+    end
+  end
+  _check_numbers path names
+  for i 0 (vec_len names)
+    one:bytes = joined path names[i]
+    body:bytes = file_read one
+    if body == 0
+      fail_at one 0 "cannot read this file" 0
+    end
+    vec_push bodies body
+    vec_push sums (mem_sha256 body)
+  end
+  where_saved:bytes = saved_path path
+  text:bytes = file_read where_saved
+  if text == 0
+    if vec_len names > 0
+      fail_at where_saved 0 "this file is missing, so primegen can't tell what changed since the last change file. Restore it from version control" 0
+    end
+    return f
+  end
+  s:Saved = read_saved_marks text
+  if s == 0
+    fail_at where_saved 0 "this file was edited, merged or cut short, so primegen can't trust it. Restore this folder as it is on one branch, then run primegen again on your declaration" 0
+  end
+  found = 0
+  for i 0 (vec_len names)
+    if same names[i] s.after == 1
+      found = 1
+    end
+  end
+  if found == 0
+    fail_at where_saved 0 "the change file this was written with is missing or was renamed; restore" s.after
+  end
+  f.after = s.after
+  f.mark = s.mark
+  f.tables = parse_tables where_saved text
+  f.ordered = check_tables where_saved f.tables
+  return f
+
+io _put_word (o:bytes, before, w:bytes) # @effects(read,write,alloc)
+  put_lit o before
+  bytes_push o w
+  return 0
+
+# The text of tables.saved. Hints that were used are kept, so primegen can tell
+# one that is left over from one that was just written.
+io build_saved (tables:vec, after:bytes, from:bytes) # @effects(read,write,alloc)
+  o = bytes_new 1024
+  bytes_push o "# Written by primegen. Do not edit; keep it in version control.\n# These are the tables once every change file up to this one has run.\n"
+  _put_word o "# after: " after
+  _put_word o "\n# from: " from
+  bytes_push_u8 o '\n'
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    _put_word o "\ntable " t.name
+    _put_word o " as " t.title
+    if t.was != 0
+      _put_word o " was " t.was
+    end
+    bytes_push_u8 o '\n'
+    cols:vec = t.cols
+    for k 0 (vec_len cols)
+      c:Col = cols[k]
+      _put_word o "  " c.name
+      bytes_push_u8 o ' '
+      put_kind o c.kind
+      if c.maybe == 1
+        bytes_push o " maybe"
+      end
+      if c.primary == 1
+        bytes_push o " primary"
+      end
+      if c.target != 0
+        _put_word o " references " c.target
+      end
+      if c.was != 0
+        _put_word o " was " c.was
+      end
+      bytes_push_u8 o '\n'
+    end
+  end
+  sum:bytes = mem_sha256 o
+  _put_word o "# check: " sum
+  bytes_push_u8 o '\n'
+  return o

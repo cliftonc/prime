@@ -1,0 +1,35 @@
+# Shared by the tests that use the misbehaving server. See wire_run.sh.
+use prime as p
+
+io fake_at (name) # @effects(read,write,alloc,io,state,trap)
+  b:bytes = env_get "PRIME_FAKE_PORT"
+  return (p.server "127.0.0.1" (parse_i64 (bytes_ptr b) (bytes_len b)) "prime" name)
+
+io fake_says (db, want) # @effects(read,write,alloc,io,state,trap)
+  e:bytes = p.error db
+  w:bytes = p.lit want
+  if (mem_find (bytes_ptr e) (bytes_len e) (bytes_ptr w) (bytes_len w)) >= 0
+    return 1
+  end
+  println "    got: {e}"
+  println "    want: {w}"
+  return 0
+
+io fake_ask (db) # @effects(read,write,alloc,io,state,trap)
+  return (p.exec db (p.lit "select 1") (vec_new 1))
+
+# True when the text is exactly this.
+io fake_is (b:bytes, want) # @effects(read,write,alloc,io,state,trap)
+  w:bytes = p.lit want
+  if (bytes_len b) == (bytes_len w) && (mem_eq (bytes_ptr b) (bytes_ptr w) (bytes_len w))
+    return 1
+  end
+  println "    got: {b}"
+  return 0
+
+# Wait on nothing.
+io fake_nap (ms) # @effects(read,write,alloc,io,state,trap)
+  p0 = net_poll_new
+  net_poll_wait p0 (vec_new 1) (vec_new 1) ms
+  net_poll_close p0
+  return 0

@@ -1,0 +1,4 @@
+# expect 4: starts needs true or false for a bool column, not "1"
+table things
+  key int primary
+  b bool starts 1

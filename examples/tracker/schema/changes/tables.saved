@@ -1,0 +1,16 @@
+# Written by primegen. Do not edit; keep it in version control.
+# These are the tables once every change file up to this one has run.
+# after: 0001_create_tables.sql
+# from: none
+
+table projects as Project
+  key int primary
+  name text
+
+table issues as Issue
+  key int primary
+  project int references projects
+  title text
+  status int
+  priority int
+# check: 7c93f2b5c4acfecb529c8c97f120ff29081d46a09b690787bbd7fa49b8028315

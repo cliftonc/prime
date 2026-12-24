@@ -6,6 +6,7 @@
 use ./pool
 use ./sql as sq
 use ./row as rw
+use ./time as tm
 use ./wire
 
 # kind   1 the database itself, 2 one transaction on it
@@ -14,12 +15,38 @@ use ./wire
 # lease  for a transaction, the lease it holds on connection `slot`
 # over   1 once closed, committed or rolled back
 # A transaction shares its database's err.
-struct Db (kind, root, conns, slot, lease, over, err, host, port, user, dbname)
+struct Db (kind, root, conns, slot, lease, over, err, host, port, user, dbname, password, limit)
+
+# Where to connect and how. Make one with `server`, then change what you need.
+# host, user, dbname   bytes
+# password   bytes; 0 or empty for none
+# limit_ms   how long one query may take, 0 for no limit
+struct Server (host, port, user, dbname, password, limit_ms)
+
+io server (host, port, user, dbname) # @effects(read,write,alloc)
+  return (_server (sq.lit host) port (sq.lit user) (sq.lit dbname))
+
+io _server (host, port, user, dbname) # @effects(write,alloc)
+  at:Server = alloc Server
+  at.host = host
+  at.port = port
+  at.user = user
+  at.dbname = dbname
+  at.password = 0
+  at.limit_ms = 30000
+  return at
 
 io connect (host, port, user, dbname) # @effects(read,write,alloc,io,state)
-  return (connect_buf (sq.lit host) port (sq.lit user) (sq.lit dbname))
+  return (connect_at (server host port user dbname))
 
 io connect_buf (host:bytes, port, user:bytes, dbname:bytes) # @effects(read,write,alloc,io,state)
+  return (connect_at (_server host port user dbname))
+
+# Changing `at` afterwards does not change the database it opened.
+io connect_at (at:Server) # @effects(read,write,alloc,io,state)
+  if at == 0
+    return 0
+  end
   db:Db = alloc Db
   conns = vec_new (POOL_SIZE)
   for i 0 (POOL_SIZE)
@@ -32,10 +59,12 @@ io connect_buf (host:bytes, port, user:bytes, dbname:bytes) # @effects(read,writ
   db.lease = 0
   db.over = 0
   db.err = bytes_new 128
-  db.host = _copy host
-  db.port = port
-  db.user = _copy user
-  db.dbname = _copy dbname
+  db.host = _copy at.host
+  db.port = at.port
+  db.user = _copy at.user
+  db.dbname = _copy at.dbname
+  db.password = _copy at.password
+  db.limit = at.limit_ms
   c = _take db
   if c != 0
     prime_conn_release c (_lease_of c)
@@ -67,7 +96,7 @@ io _take (db:Db) # @effects(read,write,alloc,io,state)
   for k 0 (POOL_SIZE)
     d = conns[k]
     if (POOL_PHASE k) == 0
-      if (prime_conn_open d db.host db.port db.user db.dbname db.err) == 0
+      if (prime_conn_open d db.host db.port db.user db.dbname db.password db.limit db.err) == 0
         return 0
       end
       if (prime_conn_lease d) == 0
@@ -128,6 +157,42 @@ io exec (db:Db, sql:bytes, ps:vec) # @effects(read,write,alloc,io,state)
     end
   end
   return r
+
+# For primegen, not for apps: it can't take values, so anything put in the SQL
+# would become part of it. Use exec. Runs a script for its effect and drops any
+# rows. With alone, the SQL must be a single statement, and db can't be a
+# transaction. Outside a transaction this never opens a new connection, because
+# whatever the old one held, such as a lock, went with it. Returns 1 or 0.
+io prime_script (db:Db, sql:bytes, alone) # @effects(read,write,alloc,io,state)
+  if db == 0
+    return 0
+  end
+  err:bytes = db.err
+  bytes_clear err
+  if db.kind == 2
+    if (_usable db) == 0
+      return 0
+    end
+    if alone == 1
+      return (prime_say err "this has to run outside a transaction")
+    end
+    return (prime_conn_script (_conn db) db.lease sql 0 err)
+  end
+  if db.over == 1
+    return (prime_say err "this database is closed")
+  end
+  conns:vec = db.conns
+  c = conns[0]
+  if (prime_conn_lease c) == 0
+    return (prime_say err "the connection was lost or is busy; nothing was sent")
+  end
+  done = prime_conn_script c (_lease_of c) sql alone err
+  if (prime_conn_live c) == 1
+    if (prime_conn_release c (_lease_of c)) == 0
+      return (prime_say err "a transaction was left open, so it was undone")
+    end
+  end
+  return done
 
 # 1 if a transaction handle can still be used, else 0 with the reason.
 io _usable (t:Db) # @effects(read,write,alloc,io,state)
@@ -239,6 +304,8 @@ io _pg_type (p, n, out:bytes) # @effects(read,write,alloc)
     bytes_push out "boolean"
   elif str_eq p n "text"
     bytes_push out "text"
+  elif str_eq p n "time"
+    bytes_push out "timestamp with time zone"
   else
     return 0
   end
@@ -263,7 +330,24 @@ io _complain (err:bytes, table, col:bytes) # @effects(read,write,alloc)
   bytes_push err ": "
   return 0
 
+# cols is "key:int,due:time?"; a "?" means the column allows NULL. When they
+# differ, the error also names the command that changes tables.
 io check_table (db:Db, table, cols) # @effects(read,write,alloc,io,state)
+  if prime_compare db table cols
+    return 1
+  end
+  if db != 0
+    err:bytes = db.err
+    if bytes_len err > 7
+      if mem_eq (bytes_ptr err) "table \"" 7
+        bytes_push err ". Run primegen apply if a change file is waiting"
+      end
+    end
+  end
+  return 0
+
+# The same without that advice, for primegen itself.
+io prime_compare (db:Db, table, cols) # @effects(read,write,alloc,io,state)
   ps = vec_new 1
   name = sq.lit table
   sq.param_text ps name
@@ -299,12 +383,18 @@ io check_table (db:Db, table, cols) # @effects(read,write,alloc,io,state)
     end
     bytes_clear col
     bytes_push col (cols + at0) (colon - at0)
-    if (_pg_type (cols + colon + 1) (stop - colon - 1) want) == 0
+    size = stop - colon - 1
+    maybe = 0
+    if (ptr_read_u8 cols (stop - 1)) == '?'
+      maybe = 1
+      size -= 1
+    end
+    if (_pg_type (cols + colon + 1) size want) == 0
       _complain err table col
       bytes_push err "declared with an unknown type"
       return 0
     end
-    if (_check_column r table col want err) == 0
+    if (_check_column r table col want maybe err) == 0
       return 0
     end
     at0 = stop + 1
@@ -314,7 +404,7 @@ io check_table (db:Db, table, cols) # @effects(read,write,alloc,io,state)
 io _err_of (db:Db) # @effects(read)
   return db.err
 
-io _check_column (r, table, col:bytes, want:bytes, err:bytes) # @effects(read,write,alloc)
+io _check_column (r, table, col:bytes, want:bytes, maybe, err:bytes) # @effects(read,write,alloc)
   for i 0 (rw.row_count r)
     if _same (rw.cell_text r i 0) col
       type_now:bytes = rw.cell_text r i 1
@@ -326,9 +416,13 @@ io _check_column (r, table, col:bytes, want:bytes, err:bytes) # @effects(read,wr
         bytes_push err type_now
         return 0
       end
-      if (rw.cell_bool r i 2) == 0
+      if (rw.cell_bool r i 2) == maybe
         _complain err table col
-        bytes_push err "allows NULL, which prime does not support yet"
+        if maybe == 1
+          bytes_push err "declared maybe, but the database does not allow NULL"
+        else
+          bytes_push err "allows NULL, but is not declared maybe"
+        end
         return 0
       end
       return 1
@@ -352,6 +446,12 @@ io param_bool (ps:vec, v) # @effects(read,write,alloc)
 io param_text (ps:vec, b:bytes) # @effects(read,write,alloc)
   return (sq.param_text ps b)
 
+io param_time (ps:vec, t) # @effects(read,write,alloc)
+  return (sq.param_time ps t)
+
+io param_null (ps:vec) # @effects(read,write,alloc)
+  return (sq.param_null ps)
+
 io pred_int (col, op, v) # @effects(read,write,alloc)
   return (sq.pred_int col op v)
 
@@ -360,6 +460,21 @@ io pred_bool (col, op, v) # @effects(read,write,alloc)
 
 io pred_text (col, op, b) # @effects(read,write,alloc)
   return (sq.pred_text col op b)
+
+io pred_time (col, op, t) # @effects(read,write,alloc)
+  return (sq.pred_time col op t)
+
+io pred_in (col, ks) # @effects(read,write,alloc)
+  return (sq.pred_in col ks)
+
+io distinct (ks) # @effects(read,write,alloc)
+  return (sq.distinct ks)
+
+io pred_missing (col) # @effects(read,write,alloc)
+  return (sq.pred_missing col)
+
+io pred_present (col) # @effects(read,write,alloc)
+  return (sq.pred_present col)
 
 io both (a, b) # @effects(write,alloc)
   return (sq.both a b)
@@ -375,6 +490,9 @@ io render (out:bytes, ps:vec, e) # @effects(read,write,alloc)
 
 io order_col (col) # @effects(read,write,alloc)
   return (sq.order_col col)
+
+io order_maybe (col) # @effects(read,write,alloc)
+  return (sq.order_maybe col)
 
 io up (ord) # @effects(read,write,alloc)
   return (sq.up ord)
@@ -399,3 +517,32 @@ io cell_bool (r, row, i) # @effects(read)
 
 io cell_text (r, row, i) # @effects(read,write,alloc)
   return (rw.cell_text r row i)
+
+io cell_time (r, row, i) # @effects(read)
+  return (rw.cell_time r row i)
+
+# 1 if every time in column i of a result fits in a number; else 0 and an error
+# that starts with what, such as "issues.due".
+io times_fit (db:Db, r, i, what) # @effects(read,write,alloc)
+  for n 0 (rw.row_count r)
+    if (rw.prime_time_fits r n i) == 0
+      if db != 0
+        err:bytes = db.err
+        prime_say err what
+        bytes_push err ": this time is infinite or too late for prime to hold"
+      end
+      return 0
+    end
+  end
+  return 1
+
+# Microseconds since 1970 as "2026-12-24T06:31:35.000000Z", and back. Text that
+# isn't a time gives a number for which time_ok is 0.
+io time_text (t) # @effects(read,write,alloc)
+  return (tm.time_text t)
+
+io time_from (text:bytes) # @effects(read)
+  return (tm.time_from text)
+
+io time_ok (t) # @effects(pure)
+  return (tm.time_ok t)

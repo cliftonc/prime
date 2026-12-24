@@ -20,7 +20,7 @@ def spec(i,role,w):
     t=w if role in('table','plain') else f'mod_{i}'
     head=f"table {t}"+({'plain':'','struct':' as '+w}.get(role,' as Probe'))+"\n"
     n=w if role=='col' else 'n9'; a=w if role=='text' else 'a9'; k=w if role=='pk' else 'key9'
-    return head+f"  {k} int primary\n  {a} text\n  {n} int\n",t,n,k,a
+    return head+f"  {k} int primary\n  {a} text maybe\n  {n} int maybe references {t}\n",t,n,k,a
 def attempt(items,dorun):
     d=tempfile.mkdtemp(dir=TMP)
     try:
@@ -36,7 +36,8 @@ def attempt(items,dorun):
             o+=f'''io probe_{i} (local_zdb) {E}  local_zx:{t}.{S} = {t}.fresh
   local_zx.{n} = 40
   local_zx.{n} += 2
-  local_zx.{a} = p.lit "local_zz"
+  local_zu = {t}.set_{a} local_zx (p.lit "local_zz")
+  {t}.set_{n} local_zx local_zx.{n}
   local_za = {t}.add local_zdb local_zx
   println "a={{local_za}} {{local_zx.{n}}} {{local_zx.{k}}}"
   if local_zx.{n} == 42 && local_zx.{k} > 3
@@ -70,6 +71,25 @@ def attempt(items,dorun):
   local_zy.{n} = local_zy.{n}
   local_zd = if local_zy.{n} > 1 then local_zy.{n} else 9 end
   println "{{local_zc}} {{local_zd}}"
+  local_ks:vec = {t}.keys local_zw
+  local_zk:vec = {t}.with_{n} local_zw local_zy.{n}
+  println "{{local_zu}} {{vec_len local_ks}} {{vec_len local_zk}} {{local_zy.has_{n}}} {{local_zy.has_{a}}}"
+  local_z1:vec = {t}.all local_zdb (p.both ({t}.{n}_in local_ks) (p.both ({t}.{n}_missing) ({t}.{a}_missing)))
+  local_z2:vec = {t}.page local_zdb (p.both {t}.{n}_present {t}.{a}_present) (p.down {t}.by_{a}) 1 2
+  local_z3:vec = {t}.all local_zdb ({t}.{k}_in local_ks)
+  local_z4:vec = {t}.{n}_keys local_zw
+  println "{{vec_len local_z4}}"
+  println "{{vec_len local_z1}} {{vec_len local_z2}} {{vec_len local_z3}}"
+  local_zy.has_{n} = 0
+  if {t}.save local_zdb local_zy == 0
+    println "refused"
+  end
+  {t}.clear_{n} local_zy
+  local_zm = {t}.clear_{a} local_zy
+  if local_zy.has_{n} == 0 && local_zy.has_{a} == 0
+    println "cleared {{local_zm}} {{{t}.save local_zdb local_zy}}"
+  end
+  {t}.set_{n} local_zy 5
   return local_zy.{n}
 io user_{i} (local_zdb, local_zrow:{t}.{S}) {E}  return ({t}.save local_zdb local_zrow)
 '''

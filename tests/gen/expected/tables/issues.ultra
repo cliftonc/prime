@@ -13,6 +13,8 @@ io key_over (v) # @effects(read,write,alloc)
   return (p.pred_int "key" 3 v)
 io key_under (v) # @effects(read,write,alloc)
   return (p.pred_int "key" 4 v)
+io key_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "key" ks)
 io project_is (v) # @effects(read,write,alloc)
   return (p.pred_int "project" 1 v)
 io project_not (v) # @effects(read,write,alloc)
@@ -21,6 +23,8 @@ io project_over (v) # @effects(read,write,alloc)
   return (p.pred_int "project" 3 v)
 io project_under (v) # @effects(read,write,alloc)
   return (p.pred_int "project" 4 v)
+io project_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "project" ks)
 io title_is (v) # @effects(read,write,alloc)
   return (p.pred_text "title" 1 v)
 io title_not (v) # @effects(read,write,alloc)
@@ -33,6 +37,8 @@ io status_over (v) # @effects(read,write,alloc)
   return (p.pred_int "status" 3 v)
 io status_under (v) # @effects(read,write,alloc)
   return (p.pred_int "status" 4 v)
+io status_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "status" ks)
 io priority_is (v) # @effects(read,write,alloc)
   return (p.pred_int "priority" 1 v)
 io priority_not (v) # @effects(read,write,alloc)
@@ -41,6 +47,8 @@ io priority_over (v) # @effects(read,write,alloc)
   return (p.pred_int "priority" 3 v)
 io priority_under (v) # @effects(read,write,alloc)
   return (p.pred_int "priority" 4 v)
+io priority_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "priority" ks)
 io urgent_is (v) # @effects(read,write,alloc)
   return (p.pred_bool "urgent" 1 v)
 io urgent_not (v) # @effects(read,write,alloc)
@@ -133,6 +141,44 @@ io find (db, k) # @effects(read,write,alloc,io,state)
     return 0
   end
   return (_row r 0)
+
+# The key of each row, for a filter such as project_in. 0 if rows is 0.
+io keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:Issue = rows[n]
+    vec_push out i.key
+  end
+  return out
+
+# The rows among these whose project is k. Asks the database nothing.
+io with_project (rows:vec, k) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new 4
+  for n 0 (vec_len rows)
+    i:Issue = rows[n]
+    if i.project == k
+      vec_push out i
+    end
+  end
+  return out
+
+# Each project these rows name, once, lowest first. Asks the database nothing.
+io project_keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:Issue = rows[n]
+    vec_push out i.project
+  end
+  return (p.distinct out)
 
 # Insert i and set i.key to the key Postgres chose.
 io add (db, i:Issue) # @effects(read,write,alloc,io,state)

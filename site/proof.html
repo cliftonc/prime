@@ -19,11 +19,11 @@
 <path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
 <a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
 <a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
-<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html" aria-current="page">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html" aria-current="page">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
 </header>
 
 <div class="frame shell">
-<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html" aria-current="page">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html" aria-current="page">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
 <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#where-this-stands">Where this stands</a></li><li><a href="#three-kinds-of-claim">Three kinds of claim</a></li><li><a href="#what-the-proof-leaves-out">What the proof leaves out</a></li><li><a href="#break-a-rule">Break a rule</a></li><li><a href="#all-the-broken-copies">All the broken copies</a></li><li><a href="#run-it-yourself">Run it yourself</a></li></ul></nav>
 <main id="content" tabindex="-1">
 <section><p class="label">Proof</p><h1>What is proven, and what isn’t</h1><p class="lead">UltraLang ships with a model checker. prime uses it for the rules that decide when a connection may be used, and uses ordinary tests for everything else.</p></section>
@@ -35,18 +35,18 @@
 <section class="flow" aria-labelledby="three-kinds-of-claim"><h2 id="three-kinds-of-claim">Three kinds of claim</h2>
 <div class="level"><h3><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="currentColor" d="M5 0H20V15L15 20H0V5Z"/></svg>Proven</h3>
 <p>The checker started with every connection closed, tried every step from every state it reached, and never found a broken rule.</p>
-<ul><li>No query is sent before login completes.</li><li>A connection never returns to the pool with a transaction open.</li><li>One caller at a time uses a connection, and each result goes to the query that asked.</li><li>A closed connection is never reused.</li><li>In the example app, an issue’s status moves one step at a time.</li></ul></div>
+<ul><li>No query is sent before login completes.</li><li>A connection never returns to the pool with a transaction open.</li><li>One caller at a time uses a connection, and each result goes to the query that asked.</li><li>A closed connection is never reused.</li><li>In the example app, an issue’s status moves one step at a time.</li><li>When <code>primegen</code> changes your tables, it holds a lock, runs files in order and never twice, stops at the first failure, and records a file only in the transaction it ran in.</li></ul></div>
 <div class="level"><h3><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" d="M5.5 1H19V14.5L14.5 19H1V5.5Z"/><path fill="currentColor" d="M10 1H19V14.5L14.5 19H10Z"/></svg>Tested</h3>
 <p>Tests run the real code and compare the result with a known answer. They can miss a case we didn’t think of.</p>
-<ul><li>The SQL that filters turn into, including 500 random filters compared with an independent answer from the same rows</li><li>The messages exchanged with Postgres, using a fake server that splits, damages and cuts them off</li><li>The code generator, with 37 bad declarations it has to reject</li><li>Awkward text, numbers up to the 64-bit limits, failed transactions and killed connections, against a real Postgres</li></ul></div>
+<ul><li>The SQL that filters turn into, including 500 random filters compared with an independent answer from the same rows</li><li>The messages exchanged with Postgres, using a fake server that splits, damages and cuts them off</li><li>The code generator, with 76 bad declarations it has to reject</li><li>Table changes, by stopping <code>primegen</code> before each step and running it again</li><li>Password login, against Postgres and a server that tries to cheat</li><li>Times and optional columns, with 1,600 random rows compared with <code>psql</code></li><li>Awkward text, numbers up to the 64-bit limits, failed transactions and killed connections, against a real Postgres</li></ul></div>
 <div class="level assumed"><h3><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3" d="M5.5 1H19V14.5L14.5 19H1V5.5Z"/></svg>Assumed</h3>
 <p>We rely on these and don’t check them.</p>
 <ul><li>UltraLang’s compiler and its model checker work correctly.</li><li>Postgres does what its documentation says, and tells the truth about whether a transaction is open.</li><li>The operating system delivers bytes in order.</li></ul></div>
 </section>
 <section class="flow" aria-labelledby="what-the-proof-leaves-out"><h2 id="what-the-proof-leaves-out">What the proof leaves out</h2>
 <p>UltraLang splits a program into <code>state</code> with its <code>tx</code> transitions, which the checker explores, and <code>io</code> code, which it doesn’t look inside. Sending bytes, reading replies and building SQL are all <code>io</code>. During the prototype, <code>ultra check</code> passed code that produced broken SQL.</p>
-<p>So the proof covers decisions. Three pieces of ordinary code sit between those decisions and Postgres, and only tests cover them:</p>
-<ul><li><code>wire.ultra</code> has to ask before it sends, and report honestly what came back. It is the only file allowed to touch a socket, and <code>verify.sh</code> fails if another one does.</li><li>A lookup turns a connection number into that connection’s transitions. A mistake there would ask the right question about the wrong connection.</li><li>The model tells apart only the current lease and the one before. A full count of leases, kept in <code>wire.ultra</code>, refuses older handles.</li></ul>
+<p>So the proof covers decisions. Four pieces of ordinary code sit between those decisions and Postgres, and only tests cover them:</p>
+<ul><li><code>wire.ultra</code> has to ask before it sends, and report honestly what came back. It is the only file allowed to touch a socket, and <code>verify.sh</code> fails if another one does.</li><li>A lookup turns a connection number into that connection’s transitions. A mistake there would ask the right question about the wrong connection.</li><li>For table changes, the checker sees the order of files but not their names or contents. Comparing those with the history is ordinary code.</li><li>The model tells apart only the current lease and the one before. A full count of leases, kept in <code>wire.ultra</code>, refuses older handles.</li></ul>
 <h3>Does the model really hold the gate?</h3>
 <p>We made a copy of prime whose send rule always refuses, and ran a query with it. prime answered <code>this connection cannot take a query now</code>, and the Postgres log, set to record every statement, had no sign of the query. With the rule put back, the same program ran and the query was in the log.</p>
 </section>
@@ -56,6 +56,7 @@
 </section>
 <section class="flow" aria-labelledby="all-the-broken-copies"><h2 id="all-the-broken-copies">All the broken copies</h2>
 <p>There are 18 mistakes in the full set, and each is made on each of the eight connections, which gives 144 broken copies. <code>ultra check</code> caught all 144. The list includes subtle ones, such as checking the holder of the connection next door.</p>
+<p>The rules for changing tables have 21 broken copies of their own. All of those are caught too, which makes 165.</p>
 <p>One mistake often breaks several rules, and the checker reports only the first it meets. So every copy is checked a second time with the other rules removed, and has to fail on the rule it was written to break.</p>
 </section>
 <section class="flow" aria-labelledby="run-it-yourself"><h2 id="run-it-yourself">Run it yourself</h2>
@@ -63,23 +64,23 @@
 <figure class="code" data-recorded="scripts/verify.sh"><figcaption><span>scripts/verify.sh</span></figcaption><pre tabindex="0"><code>ok    proof-pool       EXPERIMENTAL compiler:accepted jit:not-run states:600 exhaustive:true
 ok    proof-tracker    EXPERIMENTAL compiler:accepted jit:not-run states:740 exhaustive:true
 ok    pool-template    pool.ultra matches its template (8 connections)
-ok    broken-pool      144/144 broken copies caught
+ok    broken-pool      165/165 broken copies caught
 ok    one-socket-file  only wire.ultra touches sockets
-ok    test-library     OK tests: 10 passed, 0 failed (native | 1699.6ms)
-ok    test-pool        OK tests: 4 passed, 0 failed (native | 159.7ms)
-ok    test-sql         OK tests: 7 passed, 0 failed (native | 299.0ms)
-ok    test-wire        OK tests: 1 passed, 0 failed (native | 704.2ms)
-ok    live-library     OK tests: 5 passed, 0 failed (native | 1168.9ms)
-ok    generator        passed 54, failed 0
-ok    live-generator   passed 113, failed 0
-ok    tracker          79 passed, 0 failed, 16s
-ok    tracker-web      48 passed, 0 failed in 18s
-ok    doc-samples      28 passed, 0 failed
+ok    test-library     OK tests: 25 passed, 0 failed (native | 5775.3ms)
+ok    test-pool        OK tests: 4 passed, 0 failed (native | 267.7ms)
+ok    test-sql         OK tests: 10 passed, 0 failed (native | 498.9ms)
+ok    test-wire        OK tests: 1 passed, 0 failed (native | 2723.0ms)
+ok    live-library     OK tests: 2 passed, 0 failed (native | 2080.8ms)
+ok    generator        passed 202, failed 0
+ok    live-generator   passed 438, failed 0
+ok    tracker          79 passed, 0 failed, 18s
+ok    tracker-web      48 passed, 0 failed in 20s
+ok    doc-samples      39 passed, 0 failed
 
-15 of 15 checks passed in 21s. Logs: /tmp/prime-verify.RquHTv</code></pre></figure>
+15 of 15 checks passed in 48s. Logs: /tmp/prime-verify.HeKscn</code></pre></figure>
 <p>That is one real run. Where a check has several test files, its line shows only the last file’s count.</p>
 </section>
-<div class="next"><a href="reference.html">Back: Reference</a><a href="example.html">Next: Example and limits</a></div>
+<div class="next"><a href="changes.html">Back: Changing tables</a><a href="example.html">Next: Example and limits</a></div>
 </main>
 </div>
 <footer><div class="frame">

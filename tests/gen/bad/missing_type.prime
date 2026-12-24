@@ -1,4 +1,4 @@
-# expect 4: this column has no type; use int, bool or text: "name"
+# expect 4: this column has no type; use int, bool, text or time: "name"
 table things
   key int primary
   name

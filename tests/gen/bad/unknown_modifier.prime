@@ -1,4 +1,4 @@
-# expect 4: unknown modifier; use primary or references <table>, not "unique"
+# expect 4: unknown modifier; use primary, maybe, references <table>, starts <value> or was <old name>, not "unique"
 table things
   key int primary
   name text unique

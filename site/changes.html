@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Changing tables | prime</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Change your declaration, read the SQL that primegen writes, and apply it to Postgres.">
+<meta name="theme-color" content="#050907">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<header class="frame mast">
+<a class="wordmark" href="index.html" aria-label="prime docs, start page"><svg viewBox="0 0 514 100" aria-hidden="true"><g fill="var(--green)"><path d="M0 0H20V100H0Z"/><path d="M28 0H64L80 16V50L64 66H28V47H53L60 40V26L53 19H28Z"/>
+<path d="M102 0H122V100H102Z"/><path d="M130 0H166L182 16V48L168 62L186 100H164L148 66H130V47H155L162 40V26L155 19H130Z"/>
+<path d="M208 0H228V100H208Z"/><path d="M254 100V0H274L306 42L338 0H358V100H338V33L306 74L274 33V100Z"/>
+<path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
+<a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
+<a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html" aria-current="page">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+</header>
+
+<div class="frame shell">
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html" aria-current="page">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#edit-the-declaration">Edit the declaration</a></li><li><a href="#read-the-change-file">Read the change file</a></li><li><a href="#apply-it">Apply it</a></li><li><a href="#when-it-stops-and-asks">When it stops and asks</a></li><li><a href="#a-database-you-already-have">A database you already have</a></li><li><a href="#statements-that-need-no-transaction">Statements that need no transaction</a></li><li><a href="#what-it-can-t-do">What it can’t do</a></li></ul></nav>
+<main id="content" tabindex="-1">
+<section><p class="label">Changing tables</p><h1>When your tables change</h1><p class="lead">Edit the declaration and <code>primegen</code> writes the SQL that gets you there. You read it, then apply it.</p></section>
+<section class="flow" aria-labelledby="edit-the-declaration"><h2 id="edit-the-declaration">Edit the declaration</h2>
+<p>Say the issue tracker needs due dates and points, and <code>title</code> would be better called <code>summary</code>. Change the declaration to what you want now:</p>
+<figure class="code" data-copy data-from="tests/docs/changed.prime"><figcaption><span>schema/tables.prime</span></figcaption><pre tabindex="0"><code><span class="k">table</span> projects
+  key   int   <span class="k">primary</span>
+  name  text
+
+<span class="k">table</span> issues
+  key       int   <span class="k">primary</span>
+  project   int   <span class="k">references</span> projects
+  summary   text  <span class="k">was</span> title
+  status    int
+  priority  int
+  due       time  <span class="k">maybe</span>
+  points    int   <span class="k">starts</span> <span class="n">0</span></code></pre></figure>
+<p><code>was</code> tells <code>primegen</code> that a column has a new name, so its contents are kept. <code>starts</code> gives the rows you already have a value for a new column. Both can stay in the file afterwards.</p>
+</section>
+<section class="flow" aria-labelledby="read-the-change-file"><h2 id="read-the-change-file">Read the change file</h2>
+<p>Run <code>primegen</code> as usual. It compares the declaration with the one it saved last time, so it doesn’t need a database.</p>
+<figure class="code" data-output="change-write"><figcaption><span>Terminal</span></figcaption><pre tabindex="0"><code>$ ./primegen schema/tables.prime schema
+primegen: 2 tables -&gt; schema
+primegen: wrote schema/changes/0002_change_issues.sql</code></pre></figure>
+<figure class="code" data-output="change-file"><figcaption><span>schema/changes/0002_change_issues.sql</span></figcaption><pre tabindex="0"><code>-- Written by primegen. You may change this file until it has run on a database;
+-- after that, make another. primegen apply runs it in one transaction.
+
+alter table "issues" rename column "title" to "summary";
+
+alter table "issues" add column "due" timestamptz;
+
+alter table "issues" add column "points" bigint not null default 0;
+alter table "issues" alter column "points" drop default;</code></pre></figure>
+<p>Read the file before you use it. You can also add to it, for example to fill in old rows. Keep the whole <code>changes</code> folder in version control.</p>
+</section>
+<section class="flow" aria-labelledby="apply-it"><h2 id="apply-it">Apply it</h2>
+<p>Set <code>PGHOST</code>, <code>PGUSER</code>, <code>PGDATABASE</code> and, if you need it, <code>PGPASSWORD</code>. The same command sets up a new database, because the first file creates your tables.</p>
+<figure class="code" data-output="change-apply"><figcaption><span>Terminal</span></figcaption><pre tabindex="0"><code>$ ./primegen status schema
+tracker on 127.0.0.1:5432
+ran      0001_create_tables.sql  2026-12-24 06:30 UTC
+waits    0002_change_issues.sql
+1 ran, 1 waiting
+
+$ ./primegen apply schema
+tracker on 127.0.0.1:5432
+ran      0002_change_issues.sql
+1 file ran; the tables match the declaration</code></pre></figure>
+<p>Each file runs in one transaction. If it fails, nothing from it stays, and no later file runs. If two people run <code>apply</code> at once, the second waits for the first.</p>
+<p>Your app never changes tables by itself. When they don’t match, <code>store.open</code> reports an error that names this command.</p>
+</section>
+<section class="flow" aria-labelledby="when-it-stops-and-asks"><h2 id="when-it-stops-and-asks">When it stops and asks</h2>
+<p>Removing a line could mean that you renamed the column or that you want its data gone. <code>primegen</code> won’t guess:</p>
+<figure class="code wrap" data-output="change-refused"><figcaption><span>Terminal</span></figcaption><pre tabindex="0"><code>$ ./primegen schema/tables.prime schema
+schema/tables.prime:5: "issues"."priority" is no longer declared. If it has a new name, add: was priority. To delete it and everything in it, run primegen again with --allow-drop</code></pre></figure>
+<dl class="pairs"><div><dt>Rename</dt><dd>Add <code>was</code> and the old name. For a table: <code>table tickets as Ticket was issues</code>.</dd></div>
+<div><dt>New column</dt><dd>Mark it <code>maybe</code>, or give existing rows a value: <code>starts 0</code>, <code>starts false</code>, <code>starts "none"</code> or <code>starts now</code>.</dd></div>
+<div><dt>Delete</dt><dd>Run <code>primegen</code> with <code>--allow-drop</code>.</dd></div>
+<div><dt>Other changes</dt><dd>A new type, an optional column that becomes required, or a different reference needs SQL from you. With <code>--by-hand</code>, <code>primegen</code> marks the places to fill in, and <code>apply</code> refuses the file until you have.</dd></div>
+<div><dt>Edited history</dt><dd>A file that has run can’t change. Put it back and make a new one.</dd></div>
+<div><dt>Two branches</dt><dd>If both made file 0004, <code>primegen</code> stops, because the order isn’t known. The message says how to sort it out.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="a-database-you-already-have"><h2 id="a-database-you-already-have">A database you already have</h2>
+<p>If you made your tables from <code>schema.sql</code>, run <code>primegen adopt schema</code> once. It checks that the tables match your declaration and records the files as done, without running them. Do this before you change the declaration.</p>
+</section>
+<section class="flow" aria-labelledby="statements-that-need-no-transaction"><h2 id="statements-that-need-no-transaction">Statements that need no transaction</h2>
+<p>Postgres won’t run a few statements inside a transaction, such as <code>create index concurrently</code>. Give each one its own file that starts with this line:</p>
+<p><code>-- outside a transaction</code></p>
+<p>If such a file fails partway, some of it may remain. <code>apply</code> then refuses to go on until you look and answer <code>--done</code> or <code>--retry</code>.</p>
+</section>
+<section class="flow" aria-labelledby="what-it-can-t-do"><h2 id="what-it-can-t-do">What it can’t do</h2>
+<p>There is no undo command. To reverse a change, make another one, and back up anything you can’t lose. <code>COPY</code> doesn’t work in a change file, and <code>adopt</code> can’t check SQL you wrote by hand. Connection poolers haven’t been tested, so connect to Postgres directly.</p>
+</section>
+<div class="next"><a href="reference.html">Back: Reference</a><a href="proof.html">Next: Proof</a></div>
+</main>
+</div>
+<footer><div class="frame">
+<p><strong>prime is an independent library. It is not an official UltraLang project.</strong> Its <a href="https://github.com/cliftonc/prime">source is on GitHub</a>, under the MIT licence. UltraLang is made by its own authors at <a href="https://github.com/leostera/ultralang">github.com/leostera/ultralang</a>.</p>
+<p>Set in <a href="assets/fonts/Inter-LICENSE.txt">Inter</a>, <a href="assets/fonts/Oswald-OFL.txt">Oswald</a> and <a href="assets/fonts/IBMPlexMono-LICENSE.txt">IBM Plex Mono</a>, each under the SIL Open Font License.</p>
+</div></footer>
+</body>
+</html>

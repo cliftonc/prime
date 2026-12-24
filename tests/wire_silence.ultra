@@ -1,0 +1,43 @@
+# Time limits against a server that goes quiet, or never stops talking. Kept
+# apart from wire_limits.ultra so that both can run at once.
+use prime as p
+use ./wire_util
+
+io _open (name, limit) # @effects(read,write,alloc,io,state,trap)
+  at:p.Server = fake_at name
+  at.limit_ms = limit
+  return (p.connect_at at)
+
+io _in_time (began) # @effects(read,write,alloc,io,state,trap)
+  ms = ((clock_ns) - began) / 1000000
+  if ms >= 2100 && ms < 3300
+    return 1
+  end
+  println "    took {ms} ms"
+  return 0
+
+io _gives_up (name) # @effects(read,write,alloc,io,state,trap)
+  db = _open name 100
+  if (p.ok db) == 0
+    return 0
+  end
+  t = clock_ns
+  r = fake_ask db
+  good = r == 0 && (_in_time t) && (fake_says db "time limit passed") && (fake_says db "may or may not have been made")
+  p.close db
+  if good == 0
+    n:bytes = p.lit name
+    println "    in {n}"
+  end
+  return good
+
+test a_server_that_goes_quiet
+  assert (_gives_up "stall")
+end
+
+# Every read succeeds, so a limit on each one would never pass.
+test a_server_that_keeps_talking
+  assert (_gives_up "drip")
+  assert (_gives_up "drip_rows")
+  assert (_gives_up "flood")
+end

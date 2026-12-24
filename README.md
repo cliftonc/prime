@@ -27,7 +27,7 @@ prime is independent and not an official UltraLang project.
 3. One caller at a time, and each result goes to the query that asked.
 4. A closed connection is never reused.
 
-The library asks those same rules for permission before it sends anything. The checker can't see inside I/O code, so SQL, the wire protocol and the code generator are tested instead, against a real Postgres.
+The library asks those same rules for permission before it sends anything. `primegen` has its own proven rules for changing tables: with a lock, in order, never twice, and nothing after a failure. The checker can't see inside I/O code, so SQL, the wire protocol and the code generator are tested instead, against a real Postgres.
 
 ```
 scripts/verify.sh          # everything, under a minute
@@ -44,9 +44,10 @@ prime needs a newer UltraLang than the current release, v0.83.0, which is also w
 
 prime suits local tools and experiments, not production services.
 
-- No password login or encryption, so use a local Postgres only.
-- No joins, nullable columns, dates, or changes to existing tables.
-- No query timeout: if Postgres stalls, so does the app.
+- No encryption. Passwords work (SCRAM-SHA-256), but keep Postgres on the same machine or a network you trust.
+- `primegen` writes most table changes for you, but not type changes, and there is no undo command.
+- No joins or grouping. Related rows load in a second query.
+- Queries stop after 30 seconds unless you change the limit. Reaching a host that never answers can still hang.
 - UltraLang doesn't free returned memory, so long-running apps grow. Loading 20 issues keeps about 6 KB.
 - If Postgres hangs up during a write, macOS can kill the program. Start it with `trap '' PIPE`, as `examples/tracker/start.sh` does.
 - Tested on macOS arm64, and as WebAssembly in Chrome.
@@ -56,7 +57,7 @@ prime suits local tools and experiments, not production services.
 | Folder | What's in it |
 |---|---|
 | `lib/prime` | The library. Copy it into your app's `lib/`. |
-| `tools/primegen` | Turns `schema/tables.prime` into Ultra modules and `schema.sql` |
+| `tools/primegen` | Turns `schema/tables.prime` into Ultra modules, and applies changes to your tables |
 | `examples/tracker` | An issue tracker built with prime |
 | `examples/tracker-web` | The same tracker, built for the browser |
 | `site` | The documentation site. `scripts/build-site.sh` adds the browser tracker to it. |

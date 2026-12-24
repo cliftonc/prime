@@ -1,0 +1,5 @@
+# expect 5: another column already generates the function "clear_a_not"
+table things
+  key int primary
+  clear_a text
+  a_not text maybe

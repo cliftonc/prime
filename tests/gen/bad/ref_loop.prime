@@ -1,4 +1,4 @@
-# expect 7: references form a loop, so no first row could ever be added: "things"
+# expect 7: references form a loop between tables, so neither can be created first: "things"
 table things
   key int primary
   other int references others

@@ -1,0 +1,23 @@
+# The same for tools/primegen/rules.ultra, which has one of each transition.
+# name | rule that must fail | transition | line to delete, or old=>new; several with ;
+run_without_the_lock | nothing_without_the_lock | START_FILE | guard rule_lock == 2
+save_without_asking_again | nothing_without_the_lock | KEEP_FILE | guard rule_lock == 2
+settle_without_the_lock | nothing_without_the_lock | SETTLE | guard rule_lock == 2
+adopt_without_the_lock | nothing_without_the_lock | ADOPT | guard rule_lock == 2
+trust_an_old_yes | nothing_without_the_lock | START_FILE | guard rule_lock == 2=>guard rule_lock >= 1
+skip_a_file | in_order | START_FILE | guard at == rule_turn
+run_a_file_again | never_twice | START_FILE | guard at == rule_turn
+run_without_reading_history | never_twice | START_FILE | guard rule_known == 1
+read_history_before_the_lock | never_twice | READ_HISTORY | guard rule_lock == 2;rule_lock = 1
+forget_that_a_file_ran | never_twice | FILE_SAVED | rule_turn = if rule_turn == 2 then 0 else rule_turn + 1 end
+forget_that_it_finished | never_twice | SETTLE | rule_turn = if rule_turn + finished == 3 then 0 else rule_turn + finished end
+two_files_at_once | never_twice | START_FILE | guard rule_step == 0
+run_after_a_failure | nothing_after_a_failure | START_FILE | guard rule_over == 0
+failure_is_forgotten | nothing_after_a_failure | STOP | rule_over = 1
+save_after_a_failure | nothing_after_a_failure | STOP | rule_step = 0
+run_after_adopting | nothing_after_a_failure | ADOPT | rule_over = 1
+record_half_a_file | only_whole_files_are_recorded | KEEP_FILE | guard whole == 1
+run_before_the_note | noted_before_it_runs | NOTE_SAVED | rule_half = 1
+run_past_an_unanswered_file | unanswered_files_block | START_FILE | guard rule_half == 0
+adopt_over_a_history | adopt_only_without_history | ADOPT | guard rule_fresh == 1
+adopt_other_tables | adopt_only_what_matches | ADOPT | guard same == 1

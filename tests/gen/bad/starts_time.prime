@@ -1,0 +1,4 @@
+# expect 4: starts needs now, or a time such as 2026-12-24T06:31:35Z, not "today"
+table things
+  key int primary
+  t time starts today

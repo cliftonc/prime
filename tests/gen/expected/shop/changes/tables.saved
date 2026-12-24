@@ -1,0 +1,25 @@
+# Written by primegen. Do not edit; keep it in version control.
+# These are the tables once every change file up to this one has run.
+# after: 0001_create_tables.sql
+# from: none
+
+table order_items as OrderItem
+  id int primary
+  order_ref int references orders
+  product int references news
+  select text
+
+table news as Bulletin
+  where_at text
+  code int primary
+  live bool
+
+table categories as Category
+  key int primary
+  user text
+
+table orders as Order
+  key int primary
+  group text
+  paid bool
+# check: 9558e86d6021b85f876b905d82592da1efae9bd38d550fe3cb02ce7ebe189774

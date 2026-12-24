@@ -13,6 +13,8 @@ io id_over (v) # @effects(read,write,alloc)
   return (p.pred_int "id" 3 v)
 io id_under (v) # @effects(read,write,alloc)
   return (p.pred_int "id" 4 v)
+io id_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "id" ks)
 io order_ref_is (v) # @effects(read,write,alloc)
   return (p.pred_int "order_ref" 1 v)
 io order_ref_not (v) # @effects(read,write,alloc)
@@ -21,6 +23,8 @@ io order_ref_over (v) # @effects(read,write,alloc)
   return (p.pred_int "order_ref" 3 v)
 io order_ref_under (v) # @effects(read,write,alloc)
   return (p.pred_int "order_ref" 4 v)
+io order_ref_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "order_ref" ks)
 io product_is (v) # @effects(read,write,alloc)
   return (p.pred_int "product" 1 v)
 io product_not (v) # @effects(read,write,alloc)
@@ -29,6 +33,8 @@ io product_over (v) # @effects(read,write,alloc)
   return (p.pred_int "product" 3 v)
 io product_under (v) # @effects(read,write,alloc)
   return (p.pred_int "product" 4 v)
+io product_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "product" ks)
 io select_is (v) # @effects(read,write,alloc)
   return (p.pred_text "select" 1 v)
 io select_not (v) # @effects(read,write,alloc)
@@ -113,6 +119,70 @@ io find (db, k) # @effects(read,write,alloc,io,state)
     return 0
   end
   return (_row r 0)
+
+# The id of each row, for a filter such as project_in. 0 if rows is 0.
+io keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:OrderItem = rows[n]
+    vec_push out i.id
+  end
+  return out
+
+# The rows among these whose order_ref is k. Asks the database nothing.
+io with_order_ref (rows:vec, k) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new 4
+  for n 0 (vec_len rows)
+    i:OrderItem = rows[n]
+    if i.order_ref == k
+      vec_push out i
+    end
+  end
+  return out
+
+# Each order_ref these rows name, once, lowest first. Asks the database nothing.
+io order_ref_keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:OrderItem = rows[n]
+    vec_push out i.order_ref
+  end
+  return (p.distinct out)
+
+# The rows among these whose product is k. Asks the database nothing.
+io with_product (rows:vec, k) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new 4
+  for n 0 (vec_len rows)
+    i:OrderItem = rows[n]
+    if i.product == k
+      vec_push out i
+    end
+  end
+  return out
+
+# Each product these rows name, once, lowest first. Asks the database nothing.
+io product_keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:OrderItem = rows[n]
+    vec_push out i.product
+  end
+  return (p.distinct out)
 
 # Insert i and set i.id to the key Postgres chose.
 io add (db, i:OrderItem) # @effects(read,write,alloc,io,state)

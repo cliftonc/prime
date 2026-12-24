@@ -1,0 +1,4 @@
+# expect 4: starts needs a whole number for an int column, not ""0"
+table things
+  key int primary
+  n int starts "0"

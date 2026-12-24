@@ -1,0 +1,96 @@
+# Time limits against a server that never stops a query itself, so that prime has
+# to. Run with wire_run.sh. prime waits 2 seconds past the limit before it does.
+use prime as p
+use ./wire_util
+
+io _open (name, limit) # @effects(read,write,alloc,io,state,trap)
+  at:p.Server = fake_at name
+  at.limit_ms = limit
+  return (p.connect_at at)
+
+io _in_time (began) # @effects(read,write,alloc,io,state,trap)
+  ms = ((clock_ns) - began) / 1000000
+  if ms >= 2100 && ms < 3300
+    return 1
+  end
+  println "    took {ms} ms"
+  return 0
+
+test a_server_that_stops_reading
+  db = _open "stall_write" 100
+  big = bytes_new 8000000
+  for i 0 800000
+    bytes_push big "0123456789"
+  end
+  ps = vec_new 1
+  p.param_text ps big
+  t = clock_ns
+  assert_eq (p.exec db (p.lit "select $1") ps) 0
+  assert (_in_time t)
+  assert (fake_says db "may or may not have been made")
+  p.close db
+end
+
+test an_error_that_did_arrive_is_kept
+  db = _open "stall_after_error" 100
+  t = clock_ns
+  assert_eq (fake_ask db) 0
+  assert (_in_time t)
+  assert (fake_says db "it broke")
+  p.close db
+end
+
+test a_transaction_ends_with_its_connection
+  db = _open "tx_stall" 100
+  x = p.begin db
+  assert (x != 0)
+  assert_eq (fake_ask x) 0
+  assert (fake_says x "time limit passed")
+  assert_eq (p.commit x) 0
+  assert (fake_says x "was undone")
+  # A commit without an answer is neither saved nor lost as far as prime knows.
+  y = p.begin db
+  assert (y != 0)
+  assert_eq (p.commit y) 0
+  assert (fake_says y "may or may not have been made")
+  p.close db
+end
+
+io _told (db) # @effects(read,write,alloc,io,state,trap)
+  return (p.cell_text (fake_ask db) 0 0)
+
+test the_server_is_told_the_limit
+  assert (fake_is (_told (_open "settings" 100)) "100")
+  assert (fake_is (_told (_open "settings" 0)) "none")
+  assert (fake_is (_told (p.connect_at (fake_at "settings"))) "30000")
+  b:bytes = env_get "PRIME_FAKE_PORT"
+  port = parse_i64 (bytes_ptr b) (bytes_len b)
+  assert (fake_is (_told (p.connect "127.0.0.1" port "prime" "settings")) "30000")
+end
+
+test no_limit_waits
+  db = _open "slow" 0
+  assert (fake_ask db)
+  p.close db
+end
+
+# prime can't watch the clock on a descriptor from outside, so it doesn't try.
+test given_descriptors_have_no_limit
+  at:p.Server = fake_at "slow"
+  host = p.lit "fd:"
+  bytes_push_i64 host (tcp_connect 0x7f000001 at.port)
+  at.host = host
+  at.limit_ms = 100
+  db = p.connect_at at
+  assert (p.ok db)
+  assert (fake_is (_told db) "none")
+  p.close db
+end
+
+test impossible_limits
+  assert (fake_says (_open "ok" (0 - 1)) "limit_ms must be")
+  assert (fake_says (_open "ok" 2147483648) "limit_ms must be")
+  db = _open "ok" 2147483647
+  assert (fake_ask db)
+  p.close db
+end

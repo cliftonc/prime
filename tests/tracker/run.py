@@ -102,7 +102,7 @@ def regenerate(tmp):
     if code:
         return False, said
     code, said = run(tmp / "primegen", app / "schema/tables.prime", tmp / "schema")
-    names = ["issues.ultra", "projects.ultra", "store.ultra", "schema.sql"]
+    names = ["issues.ultra", "projects.ultra", "store.ultra", "schema.sql", "changes/0001_create_tables.sql", "changes/tables.saved"]
     differ = [n for n in names if code or (tmp / "schema" / n).read_text() != (app / "schema" / n).read_text()]
     return not differ, said + " differ: " + ", ".join(differ)
 

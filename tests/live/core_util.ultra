@@ -10,6 +10,10 @@ io live_open () # @effects(read,write,alloc,io,state,trap)
   b:bytes = port
   return (p.connect "127.0.0.1" (parse_i64 (bytes_ptr b) (bytes_len b)) "prime" "prime")
 
+io live_at () # @effects(read,write,alloc,io,state,trap)
+  b:bytes = env_get "PRIME_TEST_PORT"
+  return (p.server "127.0.0.1" (parse_i64 (bytes_ptr b) (bytes_len b)) "prime" "prime")
+
 io live_run (db, s) # @effects(read,write,alloc,io,state,trap)
   r = p.exec db (p.lit s) (vec_new 1)
   if r == 0

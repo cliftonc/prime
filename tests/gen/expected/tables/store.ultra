@@ -10,6 +10,9 @@ io open (host, port, user, dbname) # @effects(read,write,alloc,io,state)
 io open_buf (host, port, user, dbname) # @effects(read,write,alloc,io,state)
   return (_checked (p.connect_buf host port user dbname))
 
+io open_at (at) # @effects(read,write,alloc,io,state)
+  return (_checked (p.connect_at at))
+
 io _checked (db) # @effects(read,write,alloc,io,state)
   if p.ok db == 0
     return db

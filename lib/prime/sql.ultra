@@ -3,9 +3,13 @@
 # A value can only leave a filter through `ps`, the parameter list. Nothing here
 # writes one into SQL text; render writes column names, operators and $1, $2...
 
-# op: 1 =  2 <>  3 >  4 <  5 and  6 or  7 everything. kind: 1 int, 2 bool, 3 text
+use ./time as tm
+
+# op: 1 =  2 <>  3 >  4 <  5 and  6 or  7 everything  8 <> or no value
+#     9 in a list  10 no value  11 has a value
+# kind: 1 int, 2 bool, 3 text, 4 time
 struct PrimeExpr (op, kind, col, val, l, r)
-struct PrimeOrder (col, down)
+struct PrimeOrder (col, down, maybe)
 
 io prime_cstr_len (s) # @effects(read)
   n = 0
@@ -29,6 +33,7 @@ io lit (s) # @effects(read,write,alloc)
 #
 # One entry per parameter. Numbers are held in place as a negative entry; text,
 # and numbers too large for that, are a bytes handle, which is always positive.
+# A NULL is -1, which no number held in place can be, and 0 is a mistake.
 # That saves allocating memory for each number, which UltraLang can't free.
 
 io _INLINE () # @effects(pure)
@@ -56,11 +61,45 @@ io param_text (ps:vec, b:bytes) # @effects(read,write,alloc)
   vec_push ps b
   return 0
 
-# Append parameter i as text to out. Returns 0 if there is no value there.
+# A time Postgres can't store is treated as missing, so nothing is sent.
+io param_time (ps:vec, t) # @effects(read,write,alloc)
+  b = 0
+  if tm.time_ok t
+    b = tm.time_text t
+  end
+  vec_push ps b
+  return 0
+
+io param_null (ps:vec) # @effects(read,write,alloc)
+  vec_push ps (0 - 1)
+  return 0
+
+# A whole list as one parameter: "{1,2,3}".
+io _param_list (ps:vec, ks:vec) # @effects(read,write,alloc)
+  if ks == 0
+    vec_push ps 0
+    return 0
+  end
+  b = bytes_new (vec_len ks * 8 + 2)
+  bytes_push_u8 b '{'
+  for i 0 (vec_len ks)
+    if i > 0
+      bytes_push_u8 b ','
+    end
+    bytes_push_i64 b ks[i]
+  end
+  bytes_push_u8 b '}'
+  vec_push ps b
+  return 0
+
+# Append parameter i as text to out. Returns 0 if it is missing, 2 for a NULL.
 io prime_param_write (out:bytes, ps:vec, i) # @effects(read,write,alloc)
   x = ps[i]
   if x == 0
     return 0
+  end
+  if x == -1
+    return 2
   end
   if x < 0
     bytes_push_i64 out (x - (_INLINE))
@@ -72,12 +111,30 @@ io prime_param_write (out:bytes, ps:vec, i) # @effects(read,write,alloc)
   end
   return 1
 
+# Sort a list of numbers and drop repeats, in place.
+io distinct (ks:vec) # @effects(read,write,alloc)
+  vec_sort ks
+  kept = 0
+  for i 0 (vec_len ks)
+    v = ks[i]
+    fresh_one = kept == 0
+    if kept > 0
+      fresh_one = ks[kept - 1] != v
+    end
+    if fresh_one
+      ks[kept] = v
+      kept += 1
+    end
+  end
+  vec_trunc ks kept
+  return ks
+
 # ---- Filters ----
 
 io _pred (kind, col, op, v) # @effects(read,write,alloc)
   e:PrimeExpr = alloc PrimeExpr
   e.op = op
-  if op < 1 || op > 4
+  if (op < 1 || op > 4) && op != 8
     e.op = 0
   end
   e.kind = kind
@@ -95,6 +152,25 @@ io pred_bool (col, op, v) # @effects(read,write,alloc)
 
 io pred_text (col, op, b) # @effects(read,write,alloc)
   return (_pred 3 col op b)
+
+io pred_time (col, op, v) # @effects(read,write,alloc)
+  return (_pred 4 col op v)
+
+# One of the numbers in ks. An empty list matches nothing.
+io pred_in (col, ks) # @effects(read,write,alloc)
+  e:PrimeExpr = _pred 1 col 1 ks
+  e.op = 9
+  return e
+
+io pred_missing (col) # @effects(read,write,alloc)
+  e:PrimeExpr = _pred 0 col 1 0
+  e.op = 10
+  return e
+
+io pred_present (col) # @effects(read,write,alloc)
+  e:PrimeExpr = _pred 0 col 1 0
+  e.op = 11
+  return e
 
 io _join (op, a, b) # @effects(write,alloc)
   e:PrimeExpr = alloc PrimeExpr
@@ -152,17 +228,34 @@ io render (out:bytes, ps:vec, e:PrimeExpr) # @effects(read,write,alloc)
     bytes_push out ")"
     return 0
   end
-  if op < 1 || op > 4
+  if op < 1 || op > 11
     bytes_push out "false"
     return 0
   end
   _name out e.col
+  if op == 10
+    bytes_push out " is null"
+    return 0
+  end
+  if op == 11
+    bytes_push out " is not null"
+    return 0
+  end
+  if op == 9
+    _param_list ps e.val
+    bytes_push out " = any($"
+    bytes_push_i64 out (vec_len ps)
+    bytes_push out ")"
+    return 0
+  end
   if op == 1
     bytes_push out " = $"
   elif op == 2
     bytes_push out " <> $"
   elif op == 3
     bytes_push out " > $"
+  elif op == 8
+    bytes_push out " is distinct from $"
   else
     bytes_push out " < $"
   end
@@ -170,6 +263,8 @@ io render (out:bytes, ps:vec, e:PrimeExpr) # @effects(read,write,alloc)
     param_int ps e.val
   elif e.kind == 2
     param_bool ps e.val
+  elif e.kind == 4
+    param_time ps e.val
   else
     param_text ps e.val
   end
@@ -178,26 +273,32 @@ io render (out:bytes, ps:vec, e:PrimeExpr) # @effects(read,write,alloc)
 
 # ---- Ordering ----
 
-io _order (col, down_first) # @effects(write,alloc)
+# maybe: 1 if the column can have no value. Those rows always come last, which
+# is what Postgres does by itself only when the lowest value is first.
+io _order (col, down_first, maybe) # @effects(write,alloc)
   o:PrimeOrder = alloc PrimeOrder
   o.col = col
   o.down = down_first
+  o.maybe = maybe
   return o
 
 io order_col (col) # @effects(read,write,alloc)
-  return (_order (lit col) 0)
+  return (_order (lit col) 0 0)
+
+io order_maybe (col) # @effects(read,write,alloc)
+  return (_order (lit col) 0 1)
 
 io up (ord:PrimeOrder) # @effects(read,write,alloc)
   if ord == 0
     return 0
   end
-  return (_order ord.col 0)
+  return (_order ord.col 0 ord.maybe)
 
 io down (ord:PrimeOrder) # @effects(read,write,alloc)
   if ord == 0
     return 0
   end
-  return (_order ord.col 1)
+  return (_order ord.col 1 ord.maybe)
 
 io render_order (out:bytes, ord:PrimeOrder) # @effects(read,write,alloc)
   if ord == 0
@@ -206,5 +307,8 @@ io render_order (out:bytes, ord:PrimeOrder) # @effects(read,write,alloc)
   _name out ord.col
   if ord.down == 1
     bytes_push out " desc"
+    if ord.maybe == 1
+      bytes_push out " nulls last"
+    end
   end
   return 0

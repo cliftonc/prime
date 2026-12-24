@@ -36,12 +36,41 @@ grep '^(' "$tmp/parts.txt" >"$tmp/out/render.txt"
 [ "$(head -1 "$tmp/parts.txt")" = "Issue with priority 5" ] || fail "find sample" "$tmp/parts.txt"
 echo "ok   parts.ultra"
 
+# Optional columns, times, related rows, and a login with a (fake) password.
+mkdir -p "$tmp/more/schema"; cp -R "$tmp/app/lib" "$tmp/more/"
+sed "s/ 5432 / $port /" "$here/more.ultra" >"$tmp/more/main.ultra"
+(cd "$tmp/more" && "$tmp/app/primegen" "$here/more.prime" schema && ultra build . -o more) >"$tmp/log" 2>&1 || fail "more.ultra does not build" "$tmp/log"
+psql -h 127.0.0.1 -p $port -U me -d postgres -qc "create role prime_scram login superuser password 'not-a-secret'" -c 'create database more' || exit 1
+psql -h 127.0.0.1 -p $port -U me -d more -qf "$tmp/more/schema/schema.sql" || exit 1
+PGPASSWORD=not-a-secret "$tmp/more/more" >"$tmp/more.txt" || fail "more.ultra" "$tmp/more.txt"
+printf '%s\n' '1 soon, 3 undated' 'Bread: 2 issues' 'Garden: 2 issues' '2 owners' '4 undated' | cmp -s - "$tmp/more.txt" || fail "more.ultra printed something else" "$tmp/more.txt"
+echo "ok   more.ultra"
+
 # A misspelled column must stop the build, as Choices says.
 mkdir "$tmp/typo"; cp -R "$tmp/parts/lib" "$tmp/parts/schema" "$tmp/typo/"
 sed 's/issues.status_is 1/issues.statsu_is 1/' "$tmp/parts/main.ultra" >"$tmp/typo/main.ultra"
 if ultra build "$tmp/typo" -o "$tmp/typo/out" >"$tmp/log" 2>&1; then fail "a misspelled column was accepted"; fi
 grep -q statsu_is "$tmp/log" || fail "the misspelling was not named" "$tmp/log"
 echo "ok   a misspelled column stops the build"
+
+# Changing the tables of the Start page's app, which has rows in it by now.
+primegen() { echo "\$ ./primegen $*"; ./primegen "$@" 2>&1; }
+seen() { sed -E "s/:$port/:5432/; s/[0-9-]{10} [0-9:]{5} UTC/2026-12-24 06:30 UTC/" >"$tmp/out/$1.txt"; }
+export PGHOST=127.0.0.1 PGUSER=me PGDATABASE=tracker
+( cd "$tmp/app" || exit 1
+  rows=$(psql -Atc 'select md5(string_agg(title, $$,$$ order by key)) from issues')
+  cp schema/tables.prime ../was.prime
+  grep -v priority ../was.prime >schema/tables.prime
+  primegen schema/tables.prime schema | seen change-refused
+  cp "$here/changed.prime" schema/tables.prime
+  primegen schema/tables.prime schema | seen change-write
+  cat schema/changes/0002_change_issues.sql | seen change-file
+  { primegen status schema; echo; primegen apply schema; } | seen change-apply
+  [ "$rows" = "$(psql -Atc 'select md5(string_agg(summary, $$,$$ order by key)) from issues')" ]
+) || fail "changing tables lost a title"
+grep -q 'the tables match' "$tmp/out/change-apply.txt" || fail "changing tables" "$tmp/out/change-apply.txt"
+unset PGHOST PGUSER PGDATABASE
+echo "ok   changing tables"
 
 # The example app.
 dropdb tracker -h 127.0.0.1 -U me

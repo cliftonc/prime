@@ -1,0 +1,87 @@
+# Time limits on a real Postgres, which stops the query itself. See core_run.sh.
+use prime as p
+use ./core_util
+
+io _open (limit) # @effects(read,write,alloc,io,state,trap)
+  at:p.Server = live_at
+  at.limit_ms = limit
+  return (p.connect_at at)
+
+io _pid (db) # @effects(read,write,alloc,io,state,trap)
+  return (p.cell_int (live_run db "select pg_backend_pid()") 0 0)
+
+io _ms (began) # @effects(read,write,alloc,io,state,trap)
+  return ((clock_ns) - began) / 1000000
+
+test a_slow_query_is_stopped_and_the_connection_kept
+  db = _open 300
+  pid = _pid db
+  t = clock_ns
+  assert (live_refused db "select 1 from pg_sleep(20)" "statement timeout (SQLSTATE 57014)")
+  ms = _ms t
+  assert (ms >= 290 && ms < 2000)
+  assert_eq (_pid db) pid
+  assert (p.ok db)
+  # The limit is for each query, not for all of them.
+  for i 0 5
+    assert (live_run db "select 1 from pg_sleep(0.1)")
+  end
+  assert_eq (_pid db) pid
+  p.close db
+end
+
+test a_write_that_is_stopped_is_undone
+  db = _open 300
+  assert (live_fresh db "core_l")
+  assert (live_refused db "with w as (insert into core_l (n, b, t) values (1, true, 'x') returning n) select n from w, pg_sleep(20)" "SQLSTATE 57014")
+  assert_eq (live_count db "core_l") 0
+  p.close db
+end
+
+test a_limit_inside_a_transaction
+  db = _open 300
+  assert (live_fresh db "core_lt")
+  t = p.begin db
+  assert (live_put t "core_lt" 1 1 (p.lit "a"))
+  assert (live_refused t "select 1 from pg_sleep(20)" "SQLSTATE 57014")
+  assert (live_refused t "select 1" "SQLSTATE 25P02")
+  assert_eq (p.commit t) 0
+  assert (live_says t "rolled back")
+  assert_eq (live_count db "core_lt") 0
+  t = p.begin db
+  assert (live_put t "core_lt" 1 1 (p.lit "a"))
+  assert (p.commit t)
+  assert_eq (live_count db "core_lt") 1
+  p.close db
+end
+
+# A session can lift Postgres's limit but not prime's, 2 seconds later.
+test when_postgres_does_not_stop_it_prime_does
+  db = _open 300
+  pid = _pid db
+  assert (live_run db "set statement_timeout = 0")
+  t = clock_ns
+  assert (live_refused db "select 1 from pg_sleep(5)" "may or may not have been made")
+  ms = _ms t
+  assert (ms >= 2200 && ms < 3500)
+  assert_ne (_pid db) pid
+  assert (p.ok db)
+  p.close db
+end
+
+test the_limit_postgres_was_given
+  assert (live_same (p.cell_text (live_run (_open 1500) "show statement_timeout") 0 0) (p.lit "1500ms"))
+  assert (live_same (p.cell_text (live_run (_open 0) "show statement_timeout") 0 0) (p.lit "0"))
+  assert (live_same (p.cell_text (live_run live_open "show statement_timeout") 0 0) (p.lit "30s"))
+end
+
+# With no limit from prime, one that the database's owner set still counts.
+test a_limit_on_the_role_is_respected
+  db = live_open
+  assert (live_run db "create role prime_capped login")
+  assert (live_run db "alter role prime_capped set statement_timeout = 7000")
+  at:p.Server = live_at
+  at.user = p.lit "prime_capped"
+  at.limit_ms = 0
+  assert (live_same (p.cell_text (live_run (p.connect_at at) "show statement_timeout") 0 0) (p.lit "7s"))
+end

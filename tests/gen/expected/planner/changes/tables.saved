@@ -1,0 +1,21 @@
+# Written by primegen. Do not edit; keep it in version control.
+# These are the tables once every change file up to this one has run.
+# after: 0001_create_tables.sql
+# from: none
+
+table people as Person
+  key int primary
+  name text
+  boss int maybe references people
+
+table tasks as Task
+  code int primary
+  owner int references people
+  parent int maybe references tasks
+  helper int maybe references people
+  due time maybe
+  made time
+  note text maybe
+  done bool maybe
+  effort int maybe
+# check: 6d44c09075a7de3edf39f1c42a5ea20122ce63ac4160109786c07c6deb81cf7d

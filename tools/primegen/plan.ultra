@@ -1,0 +1,539 @@
+# Comparing a declaration with the last saved one, and writing the SQL that gets
+# from one to the other. Whenever the difference could mean two things, or would
+# delete data nobody said to delete, this stops with an explanation instead.
+use ./parse
+use ./ddl
+
+# sql    the change file's text
+# label  what the only change was, for the file's name; ops counts them
+# table  the table it touched, and many is 1 if there was more than one
+# hand   how many parts were left for a person to write
+struct Plan (sql, label, ops, table, many, hand)
+
+# A column that exists now beside the one it was, which is 0 if it is new.
+struct Pair (now, before)
+
+io _cat (o:bytes, s) # @effects(read,write,alloc)
+  return (put_lit o s)
+
+io _quoted (o:bytes, name:bytes) # @effects(read,write,alloc)
+  bytes_push_u8 o '"'
+  bytes_push o name
+  bytes_push_u8 o '"'
+  return 0
+
+# "issues"."due"
+io _put_place (o:bytes, table:bytes, col:bytes) # @effects(read,write,alloc)
+  _quoted o table
+  bytes_push_u8 o '.'
+  _quoted o col
+  return 0
+
+io _find_col (cols:vec, name:bytes) # @effects(read)
+  for i 0 (vec_len cols)
+    c:Col = cols[i]
+    seen:bytes = c.name
+    if same seen name == 1
+      return c
+    end
+  end
+  return 0
+
+io _op (pl:Plan, verb, table:bytes, rest:bytes) # @effects(read,write,alloc)
+  if pl.ops == 0
+    label = bytes_new 64
+    _cat label verb
+    bytes_push label table
+    if rest != 0
+      bytes_push_u8 label '_'
+      bytes_push label rest
+    end
+    pl.label = label
+    pl.table = table
+  else
+    if same pl.table table == 0
+      pl.many = 1
+    end
+  end
+  pl.ops += 1
+  return 0
+
+io _alter (o:bytes, table:bytes) # @effects(read,write,alloc)
+  bytes_push o "alter table "
+  put_name o table
+  bytes_push_u8 o ' '
+  return 0
+
+# ---- What became of what ----
+
+# These three stop the program. what is "table" or "column".
+io _no_such (path:bytes, line, what, name:bytes, was:bytes) # @effects(read,write,alloc,io,trap)
+  say = bytes_new 256
+  _quoted say name
+  _cat say " was "
+  _quoted say was
+  _cat say ", but when the last change file was written there was no "
+  _cat say what
+  _cat say " with that name"
+  fail_with path line say
+
+io _still_here (path:bytes, line, name:bytes, was:bytes) # @effects(read,write,alloc,io,trap)
+  say = bytes_new 256
+  _quoted say name
+  _cat say " was "
+  _quoted say was
+  _cat say ", but both are declared, so primegen can't tell which one keeps the data. Rename in one run, then add the new one in the next"
+  fail_with path line say
+
+io _both_existed (path:bytes, line, name:bytes, was:bytes) # @effects(read,write,alloc,io,trap)
+  say = bytes_new 256
+  _quoted say name
+  _cat say " was "
+  _quoted say was
+  _cat say ", but the last change file already had both, so this can't be a rename. Remove the was, or make the change in two runs"
+  fail_with path line say
+
+io _claimed_twice (path:bytes, line, was:bytes) # @effects(read,write,alloc,io,trap)
+  say = bytes_new 256
+  _cat say "two names say they were "
+  _quoted say was
+  fail_with path line say
+
+io _table_before (path:bytes, t:Table, now:vec, old:vec) # @effects(read,write,alloc,io,trap)
+  o:Table = find_table old t.name
+  if o != 0
+    if t.was != 0
+      left_over = 0
+      if o.was != 0
+        left_over = same o.was t.was
+      end
+      if left_over == 0 && find_table old t.was != 0
+        _both_existed path t.line t.name t.was
+      end
+    end
+    return o
+  end
+  if t.was == 0
+    return 0
+  end
+  x = find_table old t.was
+  if x == 0
+    _no_such path t.line "table" t.name t.was
+  end
+  if find_table now t.was != 0
+    _still_here path t.line t.name t.was
+  end
+  return x
+
+io _col_before (path:bytes, c:Col, now:vec, old:vec) # @effects(read,write,alloc,io,trap)
+  o:Col = _find_col old c.name
+  if o != 0
+    if c.was != 0
+      left_over = 0
+      if o.was != 0
+        left_over = same o.was c.was
+      end
+      if left_over == 0 && _find_col old c.was != 0
+        _both_existed path c.line c.name c.was
+      end
+    end
+    return o
+  end
+  if c.was == 0
+    return 0
+  end
+  x = _find_col old c.was
+  if x == 0
+    _no_such path c.line "column" c.name c.was
+  end
+  if _find_col now c.was != 0
+    _still_here path c.line c.name c.was
+  end
+  return x
+
+io _pair (pairs:vec, now, before) # @effects(read,write,alloc)
+  p:Pair = alloc Pair
+  p.now = now
+  p.before = before
+  vec_push pairs p
+  return 0
+
+# What a declared thing was, or 0.
+io _before (pairs:vec, now) # @effects(read)
+  for i 0 (vec_len pairs)
+    p:Pair = pairs[i]
+    if p.now == now
+      return p.before
+    end
+  end
+  return 0
+
+# What a saved thing became, or 0 if it is gone.
+io _after (pairs:vec, before) # @effects(read)
+  for i 0 (vec_len pairs)
+    p:Pair = pairs[i]
+    if p.before == before
+      return p.now
+    end
+  end
+  return 0
+
+# ---- Parts a person has to write ----
+
+io _hand (pl:Plan, path:bytes, line, by_hand, t:Table, c:Col, why, example:bytes) # @effects(read,write,alloc,io,trap)
+  if by_hand == 0
+    say = bytes_new 256
+    _put_place say t.name c.name
+    _cat say why
+    _cat say ". primegen can't write that safely. Add --by-hand, and it writes everything else and marks the place for you to fill in"
+    fail_with path line say
+  end
+  o:bytes = pl.sql
+  bytes_push o "\n-- WRITE BY HAND: "
+  _put_place o t.name c.name
+  _cat o why
+  bytes_push o ".\n-- For example:\n"
+  bytes_push o example
+  pl.hand += 1
+  _op pl "change_" t.name c.name
+  return 0
+
+io _put_example (o:bytes, table:bytes) # @effects(read,write,alloc)
+  bytes_push o "--   "
+  _alter o table
+  return 0
+
+io _change_type (o:bytes, t:Table, c:Col) # @effects(read,write,alloc)
+  _put_example o t.name
+  bytes_push o "alter column "
+  put_name o c.name
+  bytes_push o " type "
+  put_type o c.kind
+  bytes_push o " using "
+  put_name o c.name
+  bytes_push o "::"
+  put_type o c.kind
+  bytes_push o ";\n"
+  return 0
+
+io _make_required (o:bytes, t:Table, c:Col) # @effects(read,write,alloc)
+  bytes_push o "--   update "
+  put_name o t.name
+  bytes_push o " set "
+  put_name o c.name
+  bytes_push o " = ... where "
+  put_name o c.name
+  bytes_push o " is null;\n"
+  _put_example o t.name
+  bytes_push o "alter column "
+  put_name o c.name
+  bytes_push o " set not null;\n"
+  return 0
+
+io _change_target (o:bytes, tables:vec, t:Table, c:Col, had) # @effects(read,write,alloc)
+  if had == 1
+    _put_example o t.name
+    bytes_push o "drop constraint \""
+    bytes_push o t.name
+    bytes_push_u8 o '_'
+    bytes_push o c.name
+    bytes_push o "_fkey\";\n"
+  end
+  if c.target != 0
+    _put_example o t.name
+    bytes_push o "add foreign key ("
+    put_name o c.name
+    bytes_push o ") "
+    put_target o tables c
+    bytes_push o ";\n"
+  end
+  return 0
+
+# ---- One table ----
+
+io _add_column (pl:Plan, path:bytes, tables:vec, t:Table, c:Col) # @effects(read,write,alloc,io,trap)
+  if c.maybe == 0 && c.starts == 0
+    say = bytes_new 256
+    _put_place say t.name c.name
+    _cat say " is new, and rows that already exist need a value for it. Add one, such as "
+    if c.target != 0
+      _cat say "starts 1, the key of a row that exists"
+    elif c.kind == 1
+      _cat say "starts 0"
+    elif c.kind == 2
+      _cat say "starts false"
+    elif c.kind == 3
+      _cat say "starts \"\""
+    else
+      _cat say "starts now"
+    end
+    _cat say ", or mark the column maybe"
+    fail_with path c.line say
+  end
+  o:bytes = pl.sql
+  bytes_push_u8 o '\n'
+  _alter o t.name
+  bytes_push o "add column "
+  put_column o tables c
+  if c.starts != 0
+    bytes_push o " default "
+    put_value o c
+    bytes_push o ";\n"
+    _alter o t.name
+    bytes_push o "alter column "
+    put_name o c.name
+    bytes_push o " drop default"
+  end
+  bytes_push o ";\n"
+  _op pl "add_" t.name c.name
+  return 0
+
+io _change_columns (pl:Plan, path:bytes, tables:vec, pairs:vec, t:Table, was:Table, cols:vec, by_hand) # @effects(read,write,alloc,io,trap)
+  o:bytes = pl.sql
+  key:Col = t.key
+  moved = (_before cols key) != was.key
+  now:vec = t.cols
+  for i 0 (vec_len now)
+    c:Col = now[i]
+    b:Col = _before cols c
+    if b == 0
+      if c.primary == 0
+        _add_column pl path tables t c
+      end
+    elif b.maybe == 0 && c.maybe == 1 && b.primary == 0
+      bytes_push_u8 o '\n'
+      _alter o t.name
+      bytes_push o "alter column "
+      put_name o c.name
+      bytes_push o " drop not null;\n"
+      _op pl "maybe_" t.name c.name
+    end
+  end
+  for i 0 (vec_len now)
+    c:Col = now[i]
+    b:Col = _before cols c
+    if b != 0
+      hint = bytes_new 256
+      if b.kind != c.kind
+        _change_type hint t c
+        _hand pl path c.line by_hand t c " changes type" hint
+      end
+      if b.maybe == 1 && c.maybe == 0 && c.primary == 0
+        bytes_clear hint
+        _make_required hint t c
+        _hand pl path c.line by_hand t c " must now always have a value, and rows without one may exist" hint
+      end
+      aim = 0
+      if b.target != 0
+        aim = b.target
+      end
+      kept = aim == c.target
+      if aim != 0 && c.target != 0
+        now_at:Table = find_table tables c.target
+        then_at:Table = _before pairs now_at
+        kept = 0
+        if then_at != 0
+          kept = same then_at.name b.target
+        end
+      end
+      if kept == 0
+        bytes_clear hint
+        _change_target hint tables t c (b.target != 0)
+        if c.target == 0
+          _hand pl path c.line by_hand t c " no longer references another table" hint
+        elif b.target == 0
+          _hand pl path c.line by_hand t c " now references another table, and rows that don't may exist" hint
+        else
+          _hand pl path c.line by_hand t c " references a different table" hint
+        end
+      end
+    end
+  end
+  if moved == 1
+    hint = bytes_new 64
+    bytes_push hint "--   drop the old primary key and every reference to it, then make this one\n"
+    _hand pl path key.line by_hand t key " becomes the primary key" hint
+  end
+  return 0
+
+io _drop_columns (pl:Plan, path:bytes, t:Table, was:Table, cols:vec, allow) # @effects(read,write,alloc,io,trap)
+  old:vec = was.cols
+  for i 0 (vec_len old)
+    b:Col = old[i]
+    if (_after cols b) == 0
+      if allow == 0
+        say = bytes_new 256
+        _put_place say t.name b.name
+        _cat say " is no longer declared. If it has a new name, add: was "
+        bytes_push say b.name
+        _cat say ". To delete it and everything in it, run primegen again with --allow-drop"
+        fail_with path t.line say
+      end
+      o:bytes = pl.sql
+      bytes_push o "\n-- This deletes data.\n"
+      _alter o t.name
+      bytes_push o "drop column "
+      put_name o b.name
+      bytes_push o ";\n"
+      _op pl "drop_" t.name b.name
+    end
+  end
+  return 0
+
+# ---- The whole declaration ----
+
+io _header () # @effects(read,write,alloc)
+  o = bytes_new 1024
+  bytes_push o "-- Written by primegen. You may change this file until it has run on a database;\n-- after that, make another. primegen apply runs it in one transaction.\n"
+  return o
+
+# tables and ordered are the declaration; old and old_ordered are the saved one,
+# or 0 when there is none. Returns 0 if nothing in the database has to change.
+io make_plan (path:bytes, tables:vec, ordered:vec, old:vec, old_ordered:vec, allow, by_hand) # @effects(read,write,alloc,io,trap)
+  pl:Plan = alloc Plan
+  o:bytes = _header
+  pl.sql = o
+  pl.label = 0
+  pl.ops = 0
+  pl.table = 0
+  pl.many = 0
+  pl.hand = 0
+  if old == 0
+    for i 0 (vec_len ordered)
+      bytes_push_u8 o '\n'
+      put_create o ordered ordered[i]
+    end
+    pl.label = bytes_new 16
+    bytes_push pl.label "create_tables"
+    pl.ops = vec_len ordered
+    return pl
+  end
+
+  pairs = vec_new 16
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    was:Table = _table_before path t tables old
+    if was != 0 && (_after pairs was) != 0
+      _claimed_twice path t.line was.name
+    end
+    _pair pairs t was
+  end
+  # Every column's past is settled before anything is written.
+  all_cols = vec_new 16
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    was:Table = _before pairs t
+    cols = vec_new 16
+    if was != 0
+      now:vec = t.cols
+      for k 0 (vec_len now)
+        c:Col = now[k]
+        b:Col = _col_before path c now was.cols
+        if b != 0 && (_after cols b) != 0
+          _claimed_twice path c.line b.name
+        end
+        _pair cols c b
+      end
+    end
+    vec_push all_cols cols
+  end
+
+  # New names first, so that everything after this can use them.
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    was:Table = _before pairs t
+    if was != 0
+      if same was.name t.name == 0
+        bytes_push_u8 o '\n'
+        _alter o was.name
+        bytes_push o "rename to "
+        put_name o t.name
+        bytes_push o ";\n"
+        to_name = bytes_new 72
+        bytes_push to_name "to_"
+        bytes_push to_name t.name
+        _op pl "rename_" was.name to_name
+        pl.table = t.name
+      end
+    end
+  end
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    cols:vec = all_cols[i]
+    for k 0 (vec_len cols)
+      p:Pair = cols[k]
+      c:Col = p.now
+      b:Col = p.before
+      if b != 0
+        if same b.name c.name == 0
+          bytes_push_u8 o '\n'
+          _alter o t.name
+          bytes_push o "rename column "
+          put_name o b.name
+          bytes_push o " to "
+          put_name o c.name
+          bytes_push o ";\n"
+          _op pl "rename_" t.name c.name
+        end
+      end
+    end
+  end
+  for i 0 (vec_len ordered)
+    t:Table = ordered[i]
+    if (_before pairs t) == 0
+      bytes_push_u8 o '\n'
+      put_create o ordered t
+      _op pl "create_" t.name 0
+    end
+  end
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    was:Table = _before pairs t
+    if was != 0
+      _change_columns pl path tables pairs t was all_cols[i] by_hand
+    end
+  end
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    was:Table = _before pairs t
+    if was != 0
+      _drop_columns pl path t was all_cols[i] allow
+    end
+  end
+  # A table goes before the ones it references.
+  i = vec_len old_ordered
+  while i > 0
+    i -= 1
+    gone:Table = old_ordered[i]
+    if (_after pairs gone) == 0
+      if allow == 0
+        say = bytes_new 256
+        _cat say "the table "
+        _quoted say gone.name
+        _cat say " is no longer declared. If it has a new name, add to that table's line: was "
+        bytes_push say gone.name
+        _cat say ". To delete it and everything in it, run primegen again with --allow-drop"
+        fail_with path 0 say
+      end
+      bytes_push o "\n-- This deletes data.\ndrop table "
+      put_name o gone.name
+      bytes_push o ";\n"
+      _op pl "drop_" gone.name 0
+    end
+  end
+  if pl.ops == 0
+    return 0
+  end
+  return pl
+
+# Add what the file should be called, without its number.
+io put_label (o:bytes, pl:Plan) # @effects(read,write,alloc)
+  if pl.ops == 1 || pl.table == 0
+    bytes_push o pl.label
+  elif pl.many == 1
+    bytes_push o "change_tables"
+  else
+    bytes_push o "change_"
+    bytes_push o pl.table
+  end
+  return 0

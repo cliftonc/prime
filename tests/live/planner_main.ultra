@@ -1,0 +1,506 @@
+# Live checks of maybe columns, times and related rows, run by gen.sh on tables
+# made from tests/gen/good/planner.prime.
+#   planner_main all <database>           fixed checks on fresh tables
+#   planner_main open <database>          only open the store and print p.error
+#   planner_main write <database> <seed>  add random tasks, printing what they held
+#   planner_main read <database>          print every task
+use prime as p
+use ./schema/store as store
+use ./schema/people as people
+use ./schema/tasks as tasks
+use ./gen_util
+
+io run (db, s) # @effects(read,write,alloc,io,state,trap)
+  r = p.exec db (p.lit s) (vec_new 1)
+  if r == 0
+    e:bytes = p.error db
+    println "FAIL setup: {e}"
+    exit 1
+  end
+  return r
+
+# The keys of some tasks, as "3,1,2,".
+io codes (found) # @effects(read,write,alloc,io,state,trap)
+  o = bytes_new 32
+  if found == 0
+    bytes_push o "query failed"
+    return o
+  end
+  rows:vec = found
+  for n 0 (vec_len rows)
+    i:tasks.Task = rows[n]
+    bytes_push_i64 o i.code
+    bytes_push_u8 o ','
+  end
+  return o
+
+io want_codes (found, expected, what) # @effects(read,write,alloc,io,state,trap)
+  return (want_text (codes found) (p.lit expected) what)
+
+io page (db, ord) # @effects(read,write,alloc,io,state,trap)
+  return (tasks.page db (p.everything) ord 100 0)
+
+io fill (i:tasks.Task, parent, helper, due, note:bytes, done, effort) # @effects(read,write,alloc,io,state,trap)
+  tasks.set_parent i parent
+  tasks.set_helper i helper
+  tasks.set_due i due
+  tasks.set_note i note
+  tasks.set_done i done
+  tasks.set_effort i effort
+  return 0
+
+# Whether a task has exactly these values, and has every one of them.
+io holds (i:tasks.Task, parent, helper, due, note:bytes, done, effort) # @effects(read,write,alloc,io,state,trap)
+  t:bytes = i.note
+  flags = i.has_parent + i.has_helper + i.has_due + i.has_note + i.has_done + i.has_effort
+  same_text = str_eq (bytes_ptr t) (bytes_len t) (bytes_ptr note) (bytes_len note)
+  return flags == 6 && i.parent == parent && i.helper == helper && i.due == due && same_text && i.done == done && i.effort == effort
+
+io is_blank (i:tasks.Task) # @effects(read,write,alloc,io,state,trap)
+  t:bytes = i.note
+  flags = i.has_parent + i.has_helper + i.has_due + i.has_note + i.has_done + i.has_effort
+  return flags == 0 && i.parent == 0 && i.helper == 0 && i.due == 0 && (bytes_len t) == 0 && i.done == 0 && i.effort == 0
+
+io values_and_no_values (db) # @effects(read,write,alloc,io,state,trap)
+  bad = 0
+  for n 0 2
+    b:people.Person = people.fresh
+    b.name = p.lit "someone"
+    bad += want (people.add db b) 1 "add a person with no boss"
+  end
+  i:tasks.Task = tasks.fresh
+  bad += want (is_blank i) 1 "fresh has no values"
+  i.owner = 1
+  i.made = 1798093895123456
+  bad += want (tasks.add db i) 1 "add with every maybe column missing"
+  j:tasks.Task = tasks.find db 1
+  bad += want (is_blank j) 1 "and they come back missing"
+  bad += want j.made 1798093895123456 "a time comes back"
+  r = run db "select num_nulls(parent, helper, due, note, done, effort), made = '2026-12-24T06:31:35.123456Z' from tasks"
+  bad += want (p.cell_int r 0 0) 6 "Postgres has six NULLs"
+  bad += want (p.cell_bool r 0 1) 1 "Postgres has the same time"
+
+  # Zero, false and empty text are values, not missing ones.
+  fill i 1 2 0 (p.lit "") 0 0
+  bad += want (tasks.save db i) 1 "save zero in every maybe column"
+  j = tasks.find db 1
+  bad += want (holds j 1 2 0 (p.lit "") 0 0) 1 "zeros come back as values"
+  r = run db "select num_nulls(parent, helper, due, note, done, effort), due = 'epoch' and note = '' and not done and effort = 0 from tasks"
+  bad += want (p.cell_int r 0 0) 0 "Postgres has no NULLs"
+  bad += want (p.cell_bool r 0 1) 1 "Postgres has the zeros"
+
+  fill i 1 1 (0 - 5) (p.lit "it's") 1 (0 - 7)
+  bad += want (tasks.save db i) 1 "save other values"
+  j = tasks.find db 1
+  bad += want (holds j 1 1 (0 - 5) (p.lit "it's") 1 (0 - 7)) 1 "and they come back"
+  tasks.clear_parent j
+  tasks.clear_helper j
+  tasks.clear_due j
+  tasks.clear_note j
+  tasks.clear_done j
+  tasks.clear_effort j
+  bad += want (is_blank j) 1 "clear empties the row"
+  bad += want (tasks.save db j) 1 "save after clear"
+  j = tasks.find db 1
+  bad += want (is_blank j) 1 "and Postgres has none of them"
+  return bad
+
+io refused (db, i:tasks.Task, part) # @effects(read,write,alloc,io,state,trap)
+  bad = want (tasks.add db i) 0 "add refuses a value without its has_ field"
+  bad += want_error db part "and names the column"
+  bad += want (tasks.save db i) 0 "save refuses it too"
+  bad += want_error db part "and names the column"
+  return bad
+
+io forgotten_flags (db) # @effects(read,write,alloc,io,state,trap)
+  t = p.begin db
+  i:tasks.Task = tasks.find t 1
+  i.parent = 1
+  bad = refused t i "tasks: parent has a value but has_parent is 0; use set_parent or clear_parent"
+  tasks.clear_parent i
+  i.due = 1
+  bad += refused t i "due has a value"
+  tasks.clear_due i
+  i.note = p.lit "x"
+  bad += refused t i "note has a value"
+  tasks.clear_note i
+  i.done = 1
+  bad += refused t i "done has a value"
+  tasks.clear_done i
+  i.effort = 0 - 1
+  bad += refused t i "effort has a value"
+  tasks.clear_effort i
+  # A time that can't be stored is refused here too, so the transaction survives.
+  tasks.set_due i (p.time_from (p.lit "tomorrow"))
+  bad += want (tasks.save t i) 0 "a bad time is refused"
+  bad += want_error t "a time that prime cannot store" "and says why"
+  bad += want (tasks.all t (tasks.made_over (p.time_from (p.lit "")))) 0 "so is a filter on a bad time"
+  tasks.clear_due i
+  bad += want (tasks.save t i) 1 "the transaction still works"
+  bad += want (p.commit t) 1 "and commits"
+  bad += want_codes (tasks.all db (tasks.note_missing)) "1," "nothing else was added"
+  return bad
+
+# 1 has nothing. 2, 3 and 4 have values, and 3 and 4 are inside 2.
+io filters_and_orders (db) # @effects(read,write,alloc,io,state,trap)
+  i:tasks.Task = tasks.fresh
+  i.owner = 2
+  i.made = 1000
+  fill i 1 1 100 (p.lit "b") 0 5
+  bad = want (tasks.add db i) 1 "task 2"
+  i.made = 2000
+  fill i 2 2 300 (p.lit "c") 1 (0 - 5)
+  bad += want (tasks.add db i) 1 "task 3"
+  i.made = 3000
+  fill i 2 1 200 (p.lit "a") 1 0
+  bad += want (tasks.add db i) 1 "task 4"
+
+  bad += want_codes (tasks.all db (tasks.parent_missing)) "1," "parent_missing"
+  bad += want_codes (tasks.all db (tasks.parent_present)) "2,3,4," "parent_present"
+  bad += want_codes (tasks.all db (tasks.parent_is 2)) "3,4," "parent_is"
+  bad += want_codes (tasks.all db (tasks.parent_not 2)) "1,2," "parent_not includes rows without one"
+  bad += want_codes (tasks.all db (tasks.parent_over 1)) "3,4," "parent_over"
+  bad += want_codes (tasks.all db (tasks.parent_under 2)) "2," "parent_under"
+  bad += want_codes (tasks.all db (tasks.due_missing)) "1," "due_missing"
+  bad += want_codes (tasks.all db (tasks.due_present)) "2,3,4," "due_present"
+  bad += want_codes (tasks.all db (tasks.due_is 200)) "4," "due_is"
+  bad += want_codes (tasks.all db (tasks.due_not 200)) "1,2,3," "due_not includes rows without one"
+  bad += want_codes (tasks.all db (tasks.due_over 100)) "3,4," "due_over"
+  bad += want_codes (tasks.all db (tasks.due_under 200)) "2," "due_under"
+  bad += want_codes (tasks.all db (tasks.made_is 1000)) "2," "made_is"
+  bad += want_codes (tasks.all db (tasks.made_not 1000)) "1,3,4," "made_not"
+  bad += want_codes (tasks.all db (tasks.made_over 2000)) "1,4," "made_over"
+  bad += want_codes (tasks.all db (tasks.made_under 2000)) "2," "made_under"
+  bad += want_codes (tasks.all db (tasks.note_missing)) "1," "note_missing"
+  bad += want_codes (tasks.all db (tasks.note_not (p.lit "b"))) "1,3,4," "note_not includes rows without one"
+  bad += want_codes (tasks.all db (tasks.done_missing)) "1," "done_missing"
+  bad += want_codes (tasks.all db (tasks.done_is 0)) "2," "done_is 0 leaves out rows without one"
+  bad += want_codes (tasks.all db (tasks.done_not 1)) "1,2," "done_not includes rows without one"
+  bad += want_codes (tasks.all db (tasks.effort_is 0)) "4," "effort_is 0 leaves out rows without one"
+  bad += want_codes (tasks.all db (p.either (tasks.effort_missing) (p.both (tasks.done_present) (tasks.due_over 250)))) "1,3," "nested"
+
+  bad += want_codes (page db (tasks.by_due)) "2,4,3,1," "by_due"
+  bad += want_codes (page db (p.down (tasks.by_due))) "3,4,2,1," "by_due down, missing last"
+  bad += want_codes (page db (p.up (p.down (tasks.by_due)))) "2,4,3,1," "and back up"
+  bad += want_codes (page db (tasks.by_made)) "2,3,4,1," "by_made"
+  bad += want_codes (page db (p.down (tasks.by_made))) "1,4,3,2," "by_made down"
+  bad += want_codes (page db (tasks.by_parent)) "2,3,4,1," "by_parent"
+  bad += want_codes (page db (p.down (tasks.by_parent))) "3,4,2,1," "by_parent down, missing last"
+  bad += want_codes (page db (p.down (tasks.by_note))) "3,2,4,1," "by_note down, missing last"
+  bad += want_codes (page db (tasks.by_done)) "2,3,4,1," "by_done"
+  bad += want_codes (page db (p.down (tasks.by_done))) "3,4,2,1," "by_done down, missing last"
+  bad += want_codes (page db (p.down (tasks.by_effort))) "2,4,3,1," "by_effort down, missing last"
+  return bad
+
+io want_list (found, expected, what) # @effects(read,write,alloc,io,state,trap)
+  o = bytes_new 32
+  if found == 0
+    bytes_push o "no list"
+  else
+    ks:vec = found
+    for n 0 (vec_len ks)
+      bytes_push_i64 o ks[n]
+      bytes_push_u8 o ','
+    end
+  end
+  return (want_text o (p.lit expected) what)
+
+io one_parameter (e) # @effects(read,write,alloc,io,state,trap)
+  ps = vec_new 4
+  sql = bytes_new 64
+  p.render sql ps e
+  bad = want_text sql (p.lit "\"owner\" = any($1)") "a list is one piece of SQL"
+  return bad + (want (vec_len ps) 1 "and one parameter")
+
+io related_rows (db) # @effects(read,write,alloc,io,state,trap)
+  every:vec = tasks.all db (p.everything)
+  bad = want_codes (tasks.with_parent every 2) "3,4," "with_parent"
+  bad += want_codes (tasks.with_parent every 0) "" "with_parent 0 finds no missing ones"
+  bad += want_codes (tasks.with_owner every 2) "2,3,4," "with_owner"
+  bad += want_codes (tasks.all db (tasks.parent_in (tasks.keys every))) "2,3,4," "parent_in keys, on its own table"
+  # Tasks 1 to 4 have owners 1,2,2,2, helpers -,1,2,1 and parents -,1,2,2.
+  bad += want_list (tasks.owner_keys every) "1,2," "owner_keys names each owner once"
+  bad += want_list (tasks.helper_keys every) "1,2," "helper_keys leaves out missing values"
+  bad += want_list (tasks.parent_keys every) "1,2," "parent_keys, on its own table"
+  bad += want_codes (tasks.all db (tasks.code_in (tasks.parent_keys every))) "1,2," "and loads the parents"
+  bad += want_list (tasks.helper_keys (tasks.all db (tasks.helper_missing))) "" "no values gives no keys"
+  bad += want_list (tasks.owner_keys (vec_new 1)) "" "no rows gives no keys"
+  bad += want (tasks.owner_keys 0) 0 "owner_keys of a failed query"
+  bad += want_codes (tasks.with_owner every 2) "2,3,4," "the rows are left as they were"
+  who2:vec = people.all db (people.key_in (tasks.owner_keys every))
+  bad += want (vec_len who2) 2 "key_in owner_keys loads the owners"
+  ann:people.Person = who2[1]
+  bad += want ann.key 2 "and the right ones"
+  bad += want (tasks.remove db 2) 0 "a task with others inside it can't be removed"
+  own:tasks.Task = tasks.find db 2
+  tasks.set_parent own 2
+  bad += want (tasks.save db own) 1 "a row can reference itself"
+  bad += want_codes (tasks.all db (tasks.parent_is 2)) "2,3,4," "and is found that way"
+  tasks.set_parent own 99
+  bad += want (tasks.save db own) 0 "a reference to nothing is refused"
+
+  none = vec_new 1
+  bad += one_parameter (tasks.owner_in none)
+  bad += want_codes (tasks.all db (tasks.owner_in none)) "" "owner_in with no keys matches nothing"
+  bad += want_codes (tasks.all db (tasks.owner_in (people.keys none))) "" "keys of no rows"
+  one = vec_new 1
+  vec_push one 1
+  bad += want_codes (tasks.all db (tasks.owner_in one)) "1," "owner_in with one key"
+  bad += want_codes (tasks.all db (p.both (tasks.owner_in one) (tasks.made_under 5000))) "" "owner_in beside another filter"
+  bad += want (people.keys 0) 0 "keys of a failed query"
+  bad += want (tasks.with_owner 0 1) 0 "with_owner of a failed query"
+  bad += want (tasks.all db (tasks.owner_in 0)) 0 "a failed query's keys are an error"
+  bad += want_error db "a value is missing" "and it says so"
+
+  run db "delete from tasks"
+  run db "insert into people (name) select 'p' || g from generate_series(1, 6000) g"
+  run db "insert into tasks (owner, made) select key, 'epoch' from people order by key"
+  some:vec = people.page db (p.everything) (people.by_key) 5000 0
+  bad += want (vec_len some) 5000 "5,000 people"
+  ks:vec = people.keys some
+  bad += one_parameter (tasks.owner_in ks)
+  found:vec = tasks.all db (tasks.owner_in ks)
+  bad += want (vec_len found) 5000 "owner_in with 5,000 keys"
+  wrong = 0
+  for n 0 (vec_len some)
+    who:people.Person = some[n]
+    if ks[n] != who.key
+      wrong += 1
+    end
+    if n % 100 == 0
+      mine:vec = tasks.with_owner found who.key
+      if vec_len mine != 1
+        wrong += 1
+      end
+    end
+  end
+  bad += want wrong 0 "each belongs to its owner"
+  run db "insert into tasks (owner, made) select 1 + g % 3, 'epoch' from generate_series(1, 5000) g"
+  again:vec = tasks.all db (tasks.owner_under 4)
+  bad += want_list (tasks.owner_keys again) "1,2,3," "5,000 rows that name 3 owners"
+  owners:vec = tasks.owner_keys found
+  bad += want (vec_len owners) 5000 "5,000 rows that name 5,000"
+  # Loaded rows need no connection.
+  p.close db
+  owners = tasks.owner_keys found
+  bad += want (vec_len owners) 5000 "owner_keys asks the database nothing"
+  mine:vec = tasks.with_owner found ks[7]
+  bad += want (vec_len mine) 1 "with_owner asks the database nothing"
+  return bad
+
+io time_limits (db) # @effects(read,write,alloc,io,state,trap)
+  run db "delete from tasks"
+  run db "insert into tasks (owner, made, due) select 1, t::timestamptz, t::timestamptz from unnest(array['4714-11-24 00:00:00+00 BC', '294247-01-10 04:00:54.775807+00', '0001-12-31 23:59:59.999999+00 BC']) with ordinality u(t, n) order by n"
+  rows:vec = tasks.all db (p.everything)
+  first:tasks.Task = rows[0]
+  last:tasks.Task = rows[1]
+  before:tasks.Task = rows[2]
+  bad = want first.made (0 - 210866803200000000) "Postgres's first moment"
+  bad += want last.due 9223372036854775807 "the last moment a number can hold"
+  bad += want before.due (0 - 62135596800000001) "the last moment before year 1"
+  last.made = 9223372036854775806
+  bad += want (tasks.save db last) 1 "save it"
+  found:vec = tasks.all db (tasks.due_is 9223372036854775807)
+  bad += want (vec_len found) 1 "and filter on it"
+  r = run db "select count(*) from tasks where due = made + interval '1 microsecond'"
+  bad += want (p.cell_int r 0 0) 1 "and Postgres has it exactly"
+  return bad
+
+io too_late (db, value, what) # @effects(read,write,alloc,io,state,trap)
+  sql:bytes = p.lit "insert into tasks (owner, made, due) values (1, 'epoch', '"
+  bytes_push sql (p.lit value)
+  bytes_push sql "') returning code"
+  t = p.begin db
+  r = p.exec t sql (vec_new 1)
+  if r == 0
+    return (want 0 1 "setup")
+  end
+  k = p.cell_int r 0 0
+  bad = want (tasks.find t k) 0 what
+  bad += want_error t "tasks.due: this time is infinite or too late" "and find names the column"
+  bad += want (tasks.all t (p.everything)) 0 "all fails too"
+  bad += want_error t "tasks.due: this time is infinite or too late" "and names the column"
+  others:vec = tasks.all t (tasks.code_not k)
+  bad += want (vec_len others) 3 "the rest can still be read, in the same transaction"
+  bad += want (p.rollback t) 1 "rollback"
+  return bad
+
+io nulls_elsewhere (db) # @effects(read,write,alloc,io,state,trap)
+  run db "alter table people alter name drop not null"
+  r = run db "insert into people (name) values (null) returning key"
+  bad = want (people.find db (p.cell_int r 0 0)) 0 "a NULL in a column that isn't maybe is an error"
+  bad += want_error db "contains NULL" "and p.error says so"
+  bad += want ((people.find db 1) != 0) 1 "other rows are fine"
+  run db "delete from people where name is null"
+  run db "alter table people alter name set not null"
+  run db "alter table tasks alter made drop not null"
+  r = run db "insert into tasks (owner) values (1) returning code"
+  bad += want (tasks.find db (p.cell_int r 0 0)) 0 "the same for a time"
+  bad += want_error db "contains NULL" "and p.error says so"
+  run db "delete from tasks where made is null"
+  run db "alter table tasks alter made set not null"
+  return bad
+
+# ---- Random tasks, to compare with psql ----
+
+io next (s) # @effects(pure)
+  return (s * 1103515245 + 12345) & 0x7fffffff
+
+# A random time: anywhere Postgres and a number allow, or nearer to 1970.
+io a_time (s, n) # @effects(read,write,alloc,io,state,trap)
+  a = next s
+  b = next a
+  c = next b
+  t = ((a >> 4) << 40) ^ ((b >> 4) << 16) ^ (c >> 4)
+  t = t & 9223372036854775807
+  t = t >> (n % 24)
+  if n % 3 == 0
+    t = 0 - (t % 210866803200000000)
+  end
+  return t
+
+io show_int (o:bytes, has, v) # @effects(read,write,alloc,io,state,trap)
+  if has == 0
+    bytes_push o "|~"
+    return 0
+  end
+  bytes_push_u8 o '|'
+  bytes_push_i64 o v
+  return 0
+
+io show_time (o:bytes, has, v) # @effects(read,write,alloc,io,state,trap)
+  show_int o has v
+  if has == 0
+    return 0
+  end
+  bytes_push_u8 o ' '
+  text:bytes = p.time_text v
+  bytes_push o text
+  if (p.time_from text) != v
+    bytes_push o " time_from disagrees"
+  end
+  return 0
+
+io show (i:tasks.Task) # @effects(read,write,alloc,io,state,trap)
+  o = bytes_new 256
+  bytes_push_i64 o i.code
+  show_int o i.has_parent i.parent
+  show_time o i.has_due i.due
+  show_time o 1 i.made
+  if i.has_note == 0
+    bytes_push o "|~"
+  else
+    bytes_push o "|["
+    note:bytes = i.note
+    bytes_push o note
+    bytes_push_u8 o ']'
+  end
+  show_int o i.has_done i.done
+  show_int o i.has_effort i.effort
+  println "{o}"
+  return 0
+
+io write_random (db, seed) # @effects(read,write,alloc,io,state,trap)
+  s = next (seed * 7919 + 1)
+  before = 0
+  t = p.begin db
+  for n 0 400
+    i:tasks.Task = tasks.fresh
+    i.owner = 1
+    s = next s
+    i.made = a_time s n
+    s = next s
+    if (s >> 9) % 3 != 0 && before != 0
+      tasks.set_parent i before
+    end
+    s = next s
+    if (s >> 9) % 3 != 0
+      tasks.set_due i (a_time (s + 1) (n + 1))
+    end
+    s = next s
+    if (s >> 9) % 3 != 0
+      note = bytes_new 32
+      for k 0 ((s >> 14) % 12)
+        s = next s
+        pick = (s >> 9) % 6
+        if pick == 0
+          bytes_push note "é"
+        elif pick == 1
+          bytes_push note "'"
+        elif pick == 2
+          bytes_push note "\\"
+        elif pick == 3
+          bytes_push note "NULL"
+        else
+          bytes_push_u8 note (33 + (s >> 13) % 90)
+        end
+      end
+      tasks.set_note i note
+    end
+    s = next s
+    if (s >> 9) % 3 != 0
+      tasks.set_done i ((s >> 14) & 1)
+    end
+    s = next s
+    if (s >> 9) % 3 != 0
+      tasks.set_effort i (((s >> 3) - 100000000) * ((s >> 5) & 65535))
+    end
+    if (tasks.add t i) == 0
+      e:bytes = p.error t
+      println "add failed: {e}"
+      exit 1
+    end
+    before = i.code
+    show i
+  end
+  return (p.commit t)
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  mode = bytes_new 16
+  bytes_push mode (arg_ptr 0) (arg_len 0)
+  name = bytes_new 16
+  bytes_push name (arg_ptr 1) (arg_len 1)
+  what = mode[0]
+  db = store.open_buf (p.lit "127.0.0.1") 54341 (p.lit "prime") name
+  if what == 'o'
+    good = p.ok db
+    why:bytes = p.error db
+    println "{good} {why}"
+    exit 0
+  end
+  if p.ok db == 0
+    why:bytes = p.error db
+    println "FAIL store.open: {why}"
+    exit 1
+  end
+  if what == 'w'
+    if (write_random db (parse_i64 (arg_ptr 2) (arg_len 2))) == 0
+      exit 1
+    end
+    exit 0
+  end
+  if what == 'r'
+    rows:vec = tasks.all db (p.everything)
+    for n 0 (vec_len rows)
+      show rows[n]
+    end
+    exit 0
+  end
+  bad = values_and_no_values db
+  bad += forgotten_flags db
+  bad += filters_and_orders db
+  bad += related_rows db
+  db = store.open_buf (p.lit "127.0.0.1") 54341 (p.lit "prime") name
+  bad += time_limits db
+  bad += too_late db "infinity" "infinity is an error"
+  bad += too_late db "-infinity" "so is -infinity"
+  bad += too_late db "294247-01-10 04:00:54.775808+00" "so is one microsecond too late"
+  bad += too_late db "294276-12-31 23:59:59.999999+00" "so is Postgres's last moment"
+  bad += nulls_elsewhere db
+  p.close db
+  println "failures {bad}"
+  if bad > 0
+    exit 1
+  end
+  println "done"
+  return 0

@@ -1,0 +1,4 @@
+# expect 4: this text has no closing quote
+table things
+  key int primary
+  t text starts "a # b

@@ -12,7 +12,7 @@ ultra build "$PRIME/tools/primegen" -o primegen
 export PGHOST=127.0.0.1 PGUSER=me PGDATABASE=tracker
 ./primegen schema/tables.prime schema
 createdb tracker
-psql -f schema/schema.sql
+./primegen apply schema
 # generate]
 # [build
 ultra build main.ultra -o app

@@ -1,0 +1,5 @@
+# expect 5: another column already generates the function "set_a_in"
+table things
+  key int primary
+  a_in text maybe
+  set_a int

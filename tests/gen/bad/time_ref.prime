@@ -1,0 +1,4 @@
+# expect 4: a reference must be an int: "due"
+table things
+  key int primary
+  due time references things

@@ -1,0 +1,331 @@
+# Times: whole microseconds since the start of 1970, UTC, as one number.
+#
+# Years are written the way Postgres reads them: at least four digits, and
+# " BC" at the end before year 1. Every day has 86,400 seconds.
+
+io _DAY () # @effects(pure)
+  return 86400000000
+
+# The start of 4714-11-24 BC, the first moment Postgres can store.
+io _FIRST () # @effects(pure)
+  return 0 - 210866803200000000
+
+# What time_from returns for bad text. No column can hold it.
+io _BAD () # @effects(pure)
+  return 0 - 9223372036854775807 - 1
+
+# a / b for a >= 0 and b > 0, one bit at a time. UltraLang's own division can
+# stop the program, so everything that uses it must be marked "trap"; here that
+# would be every query, and the code of every app.
+io _div (a, b) # @effects(pure)
+  q = 0
+  left = 0
+  i = 62
+  while i >= 0
+    left = (left << 1) | ((a >> i) & 1)
+    if left >= b
+      left -= b
+      q = q | (1 << i)
+    end
+    i -= 1
+  end
+  return q
+
+io _mod (a, b) # @effects(pure)
+  return a - (_div a b) * b
+
+# 1 if Postgres can store t. Its last few years are too late for a number here,
+# so there is no upper limit to check.
+io time_ok (t) # @effects(pure)
+  return t >= (_FIRST)
+
+io _pad (o:bytes, n, width) # @effects(read,write,alloc)
+  wide = 0
+  most = 10
+  for i 1 width
+    if n < most
+      wide += 1
+    end
+    most = most * 10
+  end
+  for i 0 wide
+    bytes_push_u8 o '0'
+  end
+  bytes_push_i64 o n
+  return 0
+
+# "2026-12-24T06:31:35.000000Z"
+io time_text (t) # @effects(read,write,alloc)
+  o = bytes_new 40
+  # Before 1970 count back from the last microsecond of the day before.
+  days = 0
+  if t < 0
+    days = -1 - (_div (-1 - t) (_DAY))
+  else
+    days = _div t (_DAY)
+  end
+  left = t - days * (_DAY)
+  # Count years from March, so a leap day is the last day of its year, and in
+  # blocks of 400 years, which are all the same length. Starting 400,000 years
+  # early keeps every number here positive.
+  z = days + 719468 + 146097000
+  block = _div z 146097
+  d = z - block * 146097
+  y = _div (d - (_div d 1460) + (_div d 36524) - (_div d 146096)) 365
+  d = d - (y * 365 + (y >> 2) - (_div y 100))
+  m = _div (d * 5 + 2) 153
+  day = d - (_div (m * 153 + 2) 5) + 1
+  year = block * 400 + y - 400000
+  if m < 10
+    m += 3
+  else
+    m -= 9
+    year += 1
+  end
+  bc = year < 1
+  if bc
+    year = 1 - year
+  end
+  _pad o year 4
+  bytes_push_u8 o '-'
+  _pad o m 2
+  bytes_push_u8 o '-'
+  _pad o day 2
+  bytes_push_u8 o 'T'
+  _pad o (_div left 3600000000) 2
+  bytes_push_u8 o ':'
+  _pad o (_mod (_div left 60000000) 60) 2
+  bytes_push_u8 o ':'
+  _pad o (_mod (_div left 1000000) 60) 2
+  bytes_push_u8 o '.'
+  _pad o (_mod left 1000000) 6
+  bytes_push_u8 o 'Z'
+  if bc
+    bytes_push o " BC"
+  end
+  return o
+
+# How many digits start at i, up to most.
+io _digits_at (b:bytes, i, most) # @effects(read)
+  n = 0
+  while n < most && i + n < bytes_len b && b[i + n] >= '0' && b[i + n] <= '9'
+    n += 1
+  end
+  return n
+
+io _num (b:bytes, i, n) # @effects(read)
+  v = 0
+  for k i (i + n)
+    v = v * 10 + b[k] - '0'
+  end
+  return v
+
+# The two digits after character c at i, or -1 if that isn't what is there.
+io _two (b:bytes, i, c, most) # @effects(read)
+  if i >= bytes_len b
+    return -1
+  end
+  if b[i] != c || (_digits_at b (i + 1) 2) != 2
+    return -1
+  end
+  v = _num b (i + 1) 2
+  if v > most
+    return -1
+  end
+  return v
+
+io _month_days (year, m) # @effects(pure)
+  if m == 2
+    if (year & 3) == 0 && ((_mod year 100) != 0 || (_mod year 400) == 0)
+      return 29
+    end
+    return 28
+  end
+  if m == 4 || m == 6 || m == 9 || m == 11
+    return 30
+  end
+  return 31
+
+# Read "2026-12-24T06:31:35Z". Up to six decimals, an offset such as +05:30 in
+# place of Z, and a space in place of T are allowed; a missing zone is not,
+# because then the moment isn't known. Check the answer with time_ok.
+io time_from (b:bytes) # @effects(read)
+  if b == 0
+    return (_BAD)
+  end
+  size = bytes_len b
+  n = _digits_at b 0 7
+  if n < 4 || n > 6
+    return (_BAD)
+  end
+  if n > 4 && b[0] == '0'
+    return (_BAD)
+  end
+  year = _num b 0 n
+  m = _two b n '-' 12
+  day = _two b (n + 3) '-' 31
+  i = n + 6
+  if year < 1 || m < 1 || day < 1 || i >= size
+    return (_BAD)
+  end
+  c = b[i]
+  if c != 'T' && c != 't' && c != ' '
+    return (_BAD)
+  end
+  hour = _two b i c 23
+  minute = _two b (i + 3) ':' 59
+  second = _two b (i + 6) ':' 59
+  if hour < 0 || minute < 0 || second < 0
+    return (_BAD)
+  end
+  i += 9
+  micros = 0
+  if i < size && b[i] == '.'
+    n = _digits_at b (i + 1) 7
+    if n < 1 || n > 6
+      return (_BAD)
+    end
+    micros = _num b (i + 1) n
+    for k n 6
+      micros = micros * 10
+    end
+    i += n + 1
+  end
+  if i >= size
+    return (_BAD)
+  end
+  ahead = 0
+  c = b[i]
+  if c == 'Z' || c == 'z'
+    i += 1
+  elif c == '+' || c == '-'
+    oh = _two b i c 23
+    om = _two b (i + 3) ':' 59
+    if oh < 0 || om < 0
+      return (_BAD)
+    end
+    ahead = oh * 60 + om
+    if c == '-'
+      ahead = 0 - ahead
+    end
+    i += 6
+  else
+    return (_BAD)
+  end
+  if i < size
+    if size - i != 3
+      return (_BAD)
+    end
+    if (mem_eq ((bytes_ptr b) + i) " BC" 3) == 0
+      return (_BAD)
+    end
+    year = 1 - year
+  end
+  # From here years are 400,000 later, so every division is of a positive.
+  y = year + 400000
+  if day > (_month_days y m)
+    return (_BAD)
+  end
+  # The last year that fits only partly fits.
+  if year > 294247
+    return (_BAD)
+  end
+  if m > 2
+    m -= 3
+  else
+    m += 9
+    y -= 1
+  end
+  days = y * 365 + (y >> 2) - (_div y 100) + (_div y 400) + (_div (m * 153 + 2) 5) + day - 1
+  days = days - 719468 - 146097000
+  # Up to 24 hours either side of what fits can't be added safely, so compare
+  # whole seconds first. 9223372036854 is the last one.
+  secs = days * 86400 + hour * 3600 + minute * 60 + second - ahead * 60
+  if secs > 9223372036854 || (secs == 9223372036854 && micros > 775807)
+    return (_BAD)
+  end
+  t = secs * 1000000 + micros
+  if (time_ok t) == 0
+    return (_BAD)
+  end
+  return t
+
+io _lit (s) # @effects(read,write,alloc)
+  b = bytes_new 40
+  bytes_push b s (mem_find_u8 s 64 0)
+  return b
+
+io _is (t, s) # @effects(read,write,alloc)
+  b:bytes = time_text t
+  w:bytes = _lit s
+  return (bytes_len b) == (bytes_len w) && (mem_eq (bytes_ptr b) (bytes_ptr w) (bytes_len w)) && (time_from w) == t
+
+test known_times_both_ways
+  assert (_is 0 "1970-01-01T00:00:00.000000Z")
+  assert (_is (0 - 1) "1969-12-31T23:59:59.999999Z")
+  assert (_is 1798093895000000 "2026-12-24T06:31:35.000000Z")
+  assert (_is 951782400000001 "2000-02-29T00:00:00.000001Z")
+  assert (_is 253402300800000000 "10000-01-01T00:00:00.000000Z")
+  assert (_is (0 - 62135596800000000) "0001-01-01T00:00:00.000000Z")
+  assert (_is (0 - 62135596800000001) "0001-12-31T23:59:59.999999Z BC")
+  assert (_is (0 - 63517823999999999) "0044-03-15T00:00:00.000001Z BC")
+  assert (_is (0 - 210866803200000000) "4714-11-24T00:00:00.000000Z BC")
+  assert (_is 9223372036854775807 "294247-01-10T04:00:54.775807Z")
+end
+
+test every_day_for_1200_years_both_ways
+  bad = 0
+  for d (0 - 300000) 140000
+    t = d * 86400000000 + 1
+    if (time_from (time_text t)) != t
+      bad += 1
+    end
+  end
+  assert_eq bad 0
+end
+
+test other_ways_to_write_a_time
+  t = 1798093895000000
+  assert_eq (time_from (_lit "2026-12-24T06:31:35Z")) t
+  assert_eq (time_from (_lit "2026-12-24 06:31:35z")) t
+  assert_eq (time_from (_lit "2026-12-24t12:01:35+05:30")) t
+  assert_eq (time_from (_lit "2026-12-23T22:31:35.0-08:00")) t
+  assert_eq (time_from (_lit "2026-12-24T06:31:35.25Z")) (t + 250000)
+  assert_eq (time_from (_lit "294247-01-10T05:00:54.775807+01:00")) 9223372036854775807
+end
+
+io _bad (s) # @effects(read,write,alloc)
+  return (time_ok (time_from (_lit s))) == 0
+
+test bad_times_can_be_told_apart
+  assert_eq (time_ok 0) 1
+  assert_eq (time_ok (time_from 0)) 0
+  assert (_bad "")
+  assert (_bad "2026-12-24")
+  assert (_bad "2026-12-24T06:31")
+  assert (_bad "2026-12-24T06:31:35")
+  assert (_bad "2026-12-24T06:31:35.Z")
+  assert (_bad "2026-12-24T06:31:35.1234567Z")
+  assert (_bad "2026-12-24T06:31:35Z ")
+  assert (_bad "2026-12-24T06:31:35Zebra")
+  assert (_bad "2026-12-24T06:31:35+0530")
+  assert (_bad "2026-12-24T06:31:35+24:00")
+  assert (_bad "2026-12-24T06:31:60Z")
+  assert (_bad "2026-12-24T24:00:00Z")
+  assert (_bad "2026-13-01T00:00:00Z")
+  assert (_bad "2026-00-01T00:00:00Z")
+  assert (_bad "2026-01-00T00:00:00Z")
+  assert (_bad "2026-02-29T00:00:00Z")
+  assert (_bad "1900-02-29T00:00:00Z")
+  assert (_bad "2026-04-31T00:00:00Z")
+  assert (_bad "0000-01-01T00:00:00Z")
+  assert (_bad "02026-01-01T00:00:00Z")
+  assert (_bad "26-01-01T00:00:00Z")
+  assert (_bad "-2026-01-01T00:00:00Z")
+  assert (_bad "infinity")
+  assert (_bad "4714-11-23T23:59:59.999999Z BC")
+  assert (_bad "294247-01-10T04:00:54.775808Z")
+  assert (_bad "294247-01-10T04:00:55Z")
+  assert (_bad "294276-12-31T23:59:59Z")
+  assert (_bad "999999-12-31T23:59:59Z")
+end

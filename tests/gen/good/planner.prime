@@ -1,0 +1,16 @@
+# Columns that may have no value, times, and a table that references itself.
+table people as Person
+  key   int  primary
+  name  text
+  boss  int  maybe references people
+
+table tasks
+  code     int   primary
+  owner    int   references people
+  parent   int   maybe references tasks
+  helper   int   maybe references people
+  due      time  maybe
+  made     time
+  note     text  maybe
+  done     bool  maybe
+  effort   int   maybe

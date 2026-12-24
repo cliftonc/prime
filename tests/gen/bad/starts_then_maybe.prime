@@ -1,0 +1,4 @@
+# expect 4: only starts <value> and was <old name> may come here, not "maybe"
+table things
+  key int primary
+  n int starts 1 maybe

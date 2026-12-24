@@ -1,0 +1,12 @@
+table projects
+  key   int   primary
+  name  text
+
+table issues
+  key       int   primary
+  project   int   references projects
+  summary   text  was title
+  status    int
+  priority  int
+  due       time  maybe
+  points    int   starts 0

@@ -1,0 +1,11 @@
+# prime as WebAssembly, asked for a password. See wire_wasi.mjs.
+use prime as p
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  at:p.Server = p.server "fd:10" 0 "prime" "prime"
+  at.password = p.lit "not-a-real-password"
+  db = p.connect_at at
+  why:bytes = p.error db
+  print "{why}"
+  p.close db
+  exit 0

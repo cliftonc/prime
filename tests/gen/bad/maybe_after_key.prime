@@ -1,0 +1,4 @@
+# expect 3: nothing may follow primary; found "maybe"
+table things
+  key int primary maybe
+  name text

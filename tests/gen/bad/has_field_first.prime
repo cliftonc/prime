@@ -1,0 +1,5 @@
+# expect 4: a maybe column already adds a field with this name: "has_due"
+table things
+  key int primary
+  has_due bool maybe
+  due int maybe

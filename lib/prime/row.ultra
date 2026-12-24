@@ -62,6 +62,45 @@ io cell_bool (r:Res, row, i) # @effects(read)
   end
   return (ptr_read_u8 (r + r.text_at + (ptr_read_i64 c 0)) 0) == 't'
 
+# Postgres's own count of microseconds since 2000, which it is asked for as 16
+# hex digits: exact, and the same whatever the server's time zone or date style.
+io _since_2000 (r:Res, c) # @effects(read)
+  v = 0
+  p = r + r.text_at + (ptr_read_i64 c 0)
+  for i 0 16
+    d = ptr_read_u8 p i
+    if d >= 'a'
+      v = (v << 4) | (d - 'a' + 10)
+    else
+      v = (v << 4) | (d - '0')
+    end
+  end
+  return v
+
+# 0 for an empty cell, which stands for a missing value.
+io cell_time (r:Res, row, i) # @effects(read)
+  c = _cell r row i
+  if c == 0
+    return 0
+  end
+  if (ptr_read_i64 c 8) != 16
+    return 0
+  end
+  return (_since_2000 r c) + 946684800000000
+
+# 1 if cell_time can give this cell's time. Postgres can also hold infinity, and
+# 29 years that are too late for microseconds since 1970 to fit in a number.
+io prime_time_fits (r:Res, row, i) # @effects(read)
+  c = _cell r row i
+  if c == 0
+    return 0
+  end
+  if (ptr_read_i64 c 8) != 16
+    return (ptr_read_i64 c 8) == 0
+  end
+  v = _since_2000 r c
+  return v >= (0 - 211813488000000000) && v <= 9222425352054775807
+
 # A new copy, so it stays valid whatever happens to the result.
 io cell_text (r:Res, row, i) # @effects(read,write,alloc)
   b = bytes_new 16
@@ -92,6 +131,34 @@ test cells_are_found_and_bounded
   assert_eq (cell_int r (0 - 1) 0) 0
   assert_eq (bytes_len (cell_text r 9 9)) 0
   assert_eq (row_count 0) 0
+end
+
+io _time_cell (s) # @effects(read,write,alloc)
+  cells = vec_new 2
+  text = bytes_new 32
+  size = mem_find_u8 s 64 0
+  if size > 0
+    bytes_push text s size
+  end
+  vec_push cells 0; vec_push cells size
+  return (prime_res_new 1 1 0 cells text)
+
+test times_are_exact_or_refused
+  assert_eq (cell_time (_time_cell "0000000000000000") 0 0) 946684800000000
+  assert_eq (cell_time (_time_cell "fffca2fec4c81fff") 0 0) -1
+  assert_eq (cell_time (_time_cell "") 0 0) 0
+  assert_eq (prime_time_fits (_time_cell "") 0 0) 1
+  last = _time_cell "7ffca2fec4c81fff"
+  assert_eq (prime_time_fits last 0 0) 1
+  assert_eq (cell_time last 0 0) 9223372036854775807
+  first = _time_cell "fd0f7cc1411fa000"
+  assert_eq (prime_time_fits first 0 0) 1
+  assert_eq (cell_time first 0 0) (0 - 210866803200000000)
+  assert_eq (prime_time_fits (_time_cell "7ffca2fec4c82000") 0 0) 0
+  assert_eq (prime_time_fits (_time_cell "fd0f7cc1411f9fff") 0 0) 0
+  assert_eq (prime_time_fits (_time_cell "7fffffffffffffff") 0 0) 0
+  assert_eq (prime_time_fits (_time_cell "8000000000000000") 0 0) 0
+  assert_eq (prime_time_fits (_time_cell "00") 0 0) 0
 end
 
 test whole_64_bit_range

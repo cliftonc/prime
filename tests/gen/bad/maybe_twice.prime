@@ -1,0 +1,4 @@
+# expect 4: unknown modifier; use primary, maybe, references <table>, starts <value> or was <old name>, not "maybe"
+table things
+  key int primary
+  name text maybe maybe

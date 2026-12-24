@@ -19,7 +19,7 @@
 <path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
 <a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
 <a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
-<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html" aria-current="page">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html" aria-current="page">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
 </header>
 <div class="frame"><section class="hero"><div>
 <h1>Load a row. <span>Hold a struct.</span></h1>
@@ -33,7 +33,7 @@
 <path class="art-card" d="M372 24H662V258L646 274H356V40Z"/><path class="art-rule" d="M356 76H662M374 122H644M374 168H644M374 214H644"/>
 <g class="art-text"><text x="378" y="58" class="t-head">Issue</text><text x="378" y="106" class="t-key">key</text><text x="502" y="106" class="t-val">42</text><text x="378" y="152" class="t-key">project</text><text x="502" y="152" class="t-val">7</text><text x="378" y="198" class="t-key">title</text><text x="502" y="198" class="t-val">Login…</text><text x="378" y="244" class="t-key">status</text><text x="502" y="244" class="t-val">1</text></g></svg></section></div>
 <div class="frame shell">
-<nav class="side" aria-label="Pages"><ul><li><a href="index.html" aria-current="page">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html" aria-current="page">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
 <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#set-up-prime">Set up prime</a></li><li><a href="#declare-your-tables">Declare your tables</a></li><li><a href="#generate-the-code">Generate the code</a></li><li><a href="#save-your-first-rows">Save your first rows</a></li><li><a href="#find-rows">Find rows</a></li></ul></nav>
 <main id="content" tabindex="-1">
 
@@ -41,7 +41,7 @@
 <p>Open your coding agent in an empty folder and paste this:</p>
 <figure class="code wrap" data-copy data-from="tests/docs/prompt.txt"><figcaption><span>Prompt for your agent</span></figcaption><pre tabindex="0"><code>Set up prime, a Postgres library for UltraLang, in this folder. Follow https://prime.infinitesoftwarefactory.com/setup.txt</code></pre></figure>
 <p>It gets prime and the UltraLang build that prime needs, adds the library to your folder and checks it. If you’d rather do it yourself, <a href="setup.txt">the same steps</a> are short enough to follow by hand.</p>
-<p>You need a Mac with an Apple chip, a GitHub login, and Postgres on that same Mac. Postgres has to let you in without a password, because prime can’t send one. Read the <a href="example.html#what-prime-can-t-do">list of limits</a> before you build anything you care about.</p>
+<p>You need a Mac with an Apple chip, a GitHub login, and Postgres on that same Mac. These steps assume Postgres lets you in without a password. If yours asks for one, see <a href="reference.html#passwords-and-time-limits">how to give it</a>. Read the <a href="example.html#what-prime-can-t-do">list of limits</a> before you build anything you care about.</p>
 </section>
 <section class="flow" aria-labelledby="declare-your-tables"><h2 id="declare-your-tables">Declare your tables</h2>
 <p>In the same folder, save this as <code>schema/tables.prime</code>. It describes an issue tracker, and the rest of these docs use it.</p>
@@ -55,15 +55,15 @@
   title     text
   status    int
   priority  int</code></pre></figure>
-<p>There are three column types: <code>int</code>, <code>bool</code> and <code>text</code>. Every column must have a value, because prime has no nulls. Each table needs an <code>int</code> primary key, which Postgres fills in.</p>
+<p>There are four column types: <code>int</code>, <code>bool</code>, <code>text</code> and <code>time</code>. A column must have a value unless you mark it <a href="reference.html#optional-columns"><code>maybe</code></a>. Each table needs an <code>int</code> primary key, which Postgres fills in.</p>
 </section>
 <section class="flow" aria-labelledby="generate-the-code"><h2 id="generate-the-code">Generate the code</h2>
 <p><code>primegen</code> writes your table code from that file. Run it, then create the tables. Change <code>me</code> to your Postgres user.</p>
 <figure class="code" data-copy data-from="tests/docs/start.sh#generate"><figcaption><span>Terminal</span></figcaption><pre tabindex="0"><code><span class="k">export</span> PGHOST=<span class="n">127</span>.<span class="n">0</span>.<span class="n">0</span>.<span class="n">1</span> PGUSER=me PGDATABASE=tracker
 <span class="k">./primegen</span> schema/tables.prime schema
 <span class="k">createdb</span> tracker
-<span class="k">psql</span> -f schema/schema.sql</code></pre></figure>
-<p>You get a module for each table, a <code>store.ultra</code> that connects and checks them, and <code>schema.sql</code>. Run <code>primegen</code> again whenever the declaration changes.</p>
+<span class="k">./primegen</span> apply schema</code></pre></figure>
+<p>You get a module for each table, a <code>store.ultra</code> that connects and checks them, and a file of SQL that creates the tables. <code>apply</code> runs it. When your declaration changes later, see <a href="changes.html">Changing tables</a>.</p>
 </section>
 <section class="flow" aria-labelledby="save-your-first-rows"><h2 id="save-your-first-rows">Save your first rows</h2>
 <figure class="code" data-copy data-from="tests/docs/main.ultra"><figcaption><span>main.ultra</span></figcaption><pre tabindex="0"><code><span class="k">use</span> prime <span class="k">as</span> p

@@ -1,0 +1,5 @@
+# expect 5: another column already generates the function "with_a_is"
+table things
+  key int primary
+  with_a text
+  a_is int maybe references things

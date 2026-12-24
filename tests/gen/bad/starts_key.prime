@@ -1,0 +1,4 @@
+# expect 3: Postgres numbers a primary key itself; remove starts from "key"
+table things
+  key int primary starts 1
+  n int

@@ -1,0 +1,25 @@
+# Shared by gen_main and planner_main. See gen.sh.
+use prime as p
+
+io want (got, expected, what) # @effects(read,write,alloc,io,state,trap)
+  name:bytes = p.lit what
+  if got == expected
+    println "ok   {name}"
+    return 0
+  end
+  println "FAIL {name}: got {got}, expected {expected}"
+  return 1
+
+io want_text (got:bytes, expected:bytes, what) # @effects(read,write,alloc,io,state,trap)
+  a = bytes_ptr got
+  b = bytes_ptr expected
+  return (want (str_eq a (bytes_len got) b (bytes_len expected)) 1 what)
+
+io want_error (db, part, what) # @effects(read,write,alloc,io,state,trap)
+  e:bytes = p.error db
+  q:bytes = p.lit part
+  if (mem_find (bytes_ptr e) (bytes_len e) (bytes_ptr q) (bytes_len q)) >= 0
+    return (want 1 1 what)
+  end
+  println "  p.error is: {e}"
+  return (want 0 1 what)

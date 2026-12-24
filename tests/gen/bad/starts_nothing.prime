@@ -1,0 +1,4 @@
+# expect 4: expected something after "starts"
+table things
+  key int primary
+  n int starts

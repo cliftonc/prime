@@ -19,18 +19,19 @@
 <path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
 <a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
 <a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
-<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html" aria-current="page">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html" aria-current="page">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav></details>
 </header>
 
 <div class="frame shell">
-<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html" aria-current="page">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
-<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#opening-the-store">Opening the store</a></li><li><a href="#your-tables">Your tables</a></li><li><a href="#column-filters-and-orders">Column filters and orders</a></li><li><a href="#combining-filters">Combining filters</a></li><li><a href="#connecting">Connecting</a></li><li><a href="#transactions">Transactions</a></li><li><a href="#column-types">Column types</a></li><li><a href="#for-generated-code">For generated code</a></li></ul></nav>
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html" aria-current="page">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#opening-the-store">Opening the store</a></li><li><a href="#your-tables">Your tables</a></li><li><a href="#column-filters-and-orders">Column filters and orders</a></li><li><a href="#optional-columns">Optional columns</a></li><li><a href="#times">Times</a></li><li><a href="#related-rows">Related rows</a></li><li><a href="#combining-filters">Combining filters</a></li><li><a href="#connecting">Connecting</a></li><li><a href="#passwords-and-time-limits">Passwords and time limits</a></li><li><a href="#transactions">Transactions</a></li><li><a href="#column-types">Column types</a></li><li><a href="#for-generated-code">For generated code</a></li></ul></nav>
 <main id="content" tabindex="-1">
 <section><p class="label">Reference</p><h1>Every public function</h1><p class="lead">Signatures are written as you would call them. An argument marked <code>lit</code> takes a string literal, and all other text is a <code>bytes</code> value. Results of 1 or 0 mean success or failure.</p></section>
 <section class="flow" aria-labelledby="opening-the-store"><h2 id="opening-the-store">Opening the store</h2>
 <p>These are in the generated <code>store</code> module. Import it with <code>use ./schema/store as store</code>.</p>
 <dl class="api"><div><dt>store.open host:lit port user:lit dbname:lit <i>-&gt; Db</i></dt><dd>Connects, then compares every declared table with the database. Check <code>p.ok</code> before going on. The host is an IPv4 address or <code>localhost</code>.</dd></div>
-<div><dt>store.open_buf host port user dbname <i>-&gt; Db</i></dt><dd>The same, with <code>bytes</code> arguments. Use it when settings come from the environment.</dd></div></dl>
+<div><dt>store.open_buf host port user dbname <i>-&gt; Db</i></dt><dd>The same, with <code>bytes</code> arguments. Use it when settings come from the environment.</dd></div>
+<div><dt>store.open_at at <i>-&gt; Db</i></dt><dd>The same, with a password or your own time limit. See <a href="#passwords-and-time-limits">below</a>.</dd></div></dl>
 </section>
 <section class="flow" aria-labelledby="your-tables"><h2 id="your-tables">Your tables</h2>
 <p>Each table gets a module, shown here for <code>table issues</code>. Import it with <code>use ./schema/issues as issues</code>, always with a name after <code>as</code>, because every table has a <code>find</code>. Wherever you see <code>db</code>, a transaction handle works too.</p>
@@ -47,9 +48,57 @@
 <p>One set per column. Replace <code>status</code> with any column of the table.</p>
 <dl class="api"><div><dt>issues.status_is v <i>-&gt; filter</i></dt><dd>The column equals <code>v</code>.</dd></div>
 <div><dt>issues.status_not v <i>-&gt; filter</i></dt><dd>The column differs from <code>v</code>.</dd></div>
-<div><dt>issues.status_over v <i>-&gt; filter</i></dt><dd>The column is greater than <code>v</code>. Only for <code>int</code> columns.</dd></div>
-<div><dt>issues.status_under v <i>-&gt; filter</i></dt><dd>The column is less than <code>v</code>. Only for <code>int</code> columns.</dd></div>
+<div><dt>issues.status_over v <i>-&gt; filter</i></dt><dd>The column is greater than <code>v</code>. Only for <code>int</code> and <code>time</code> columns.</dd></div>
+<div><dt>issues.status_under v <i>-&gt; filter</i></dt><dd>The column is less than <code>v</code>. Only for <code>int</code> and <code>time</code> columns.</dd></div>
 <div><dt>issues.by_status <i>-&gt; order</i></dt><dd>Sorts by the column, smallest first. Wrap it in <code>p.down</code> to reverse it.</dd></div></dl>
+</section>
+<section class="flow" aria-labelledby="optional-columns"><h2 id="optional-columns">Optional columns</h2>
+<p>Mark a column <code>maybe</code> if it can have no value. This declaration has two, and an issue can also point to a parent issue.</p>
+<figure class="code" data-copy data-from="tests/docs/more.prime"><figcaption><span>schema/tables.prime</span></figcaption><pre tabindex="0"><code><span class="k">table</span> projects
+  key   int   <span class="k">primary</span>
+  name  text
+
+<span class="k">table</span> issues
+  key      int   <span class="k">primary</span>
+  project  int   <span class="k">references</span> projects
+  parent   int   <span class="k">maybe</span> <span class="k">references</span> issues
+  title    text
+  due      time  <span class="k">maybe</span></code></pre></figure>
+<p>The struct gets a second field, <code>has_due</code>, which says whether there is a value.</p>
+<figure class="code" data-copy data-from="tests/docs/more.ultra#due"><figcaption><span>Set a due date, then look for others</span></figcaption><pre tabindex="0"><code>i:issues.Issue = issues.find db <span class="n">1</span>
+issues.set_due i (p.time_from (p.lit <span class="s">"2027-03-01T09:00:00Z"</span>))
+issues.save db i
+
+soon = issues.all db (issues.due_under (p.time_from (p.lit <span class="s">"2027-04-01T00:00:00Z"</span>)))
+undated = issues.all db (issues.due_missing)</code></pre></figure>
+<dl class="api"><div><dt>issues.set_due i v</dt><dd>Stores a value and marks it as present.</dd></div>
+<div><dt>issues.clear_due i</dt><dd>Removes the value. Setting <code>i.due</code> to 0 is not the same: 0 is a real time, the start of 1970.</dd></div>
+<div><dt>issues.due_missing <i>-&gt; filter</i></dt><dd>Rows with no value. <code>issues.due_present</code> finds the rest.</dd></div></dl>
+<p>If you set <code>i.due</code> directly and leave <code>has_due</code> at 0, saving fails with an error, so the value can’t be lost quietly. <code>due_not</code> includes rows with no value, and sorting puts them last in both directions.</p>
+</section>
+<section class="flow" aria-labelledby="times"><h2 id="times">Times</h2>
+<p>A <code>time</code> is a number: microseconds since the start of 1970, in UTC. Postgres stores it as a proper timestamp, and prime reads it back exactly, whatever the server’s time zone.</p>
+<dl class="api"><div><dt>p.time_from text:bytes <i>-&gt; time</i></dt><dd>Reads text such as <code>2027-03-01T09:00:00Z</code>. It needs a time and a zone, because a date alone doesn’t say which moment you mean.</dd></div>
+<div><dt>p.time_ok t <i>-&gt; 1/0</i></dt><dd>0 if <code>time_from</code> couldn’t read the text.</dd></div>
+<div><dt>p.time_text t <i>-&gt; bytes</i></dt><dd>The time as text, always in UTC.</dd></div></dl>
+<p>UltraLang has no calendar clock, so prime can’t tell you the current time. A time of infinity, or one after the year 294247, is an error for the whole query.</p>
+</section>
+<section class="flow" aria-labelledby="related-rows"><h2 id="related-rows">Related rows</h2>
+<p>Load one table, then everything that belongs to it, in two queries however many rows there are.</p>
+<figure class="code" data-copy data-from="tests/docs/more.ultra#related"><figcaption><span>Each project with its issues</span></figcaption><pre tabindex="0"><code>found:vec = projects.all db (p.everything)
+rows = issues.all db (issues.project_in (projects.keys found))
+<span class="k">for</span> n <span class="n">0</span> (vec_len found)
+  r:projects.Project = found[n]
+  mine:vec = issues.with_project rows r.key
+  name:bytes = r.name
+  <span class="k">println</span> <span class="s">"{name}: {vec_len mine} issues"</span>
+<span class="k">end</span></code></pre></figure>
+<p>It works the other way too. This loads the project of every issue in <code>rows</code>:</p>
+<figure class="code" data-copy data-from="tests/docs/more.ultra#parents"><figcaption><span>The projects of some issues</span></figcaption><pre tabindex="0"><code>owners = projects.all db (projects.key_in (issues.project_keys rows))</code></pre></figure>
+<dl class="api"><div><dt>issues.project_in keys <i>-&gt; filter</i></dt><dd>Rows whose column is one of these numbers. Every <code>int</code> column has one. An empty list matches nothing.</dd></div>
+<div><dt>projects.keys rows <i>-&gt; vec</i></dt><dd>The primary key of each row.</dd></div>
+<div><dt>issues.project_keys rows <i>-&gt; vec</i></dt><dd>The keys these rows refer to, each once, lowest first.</dd></div>
+<div><dt>issues.with_project rows key <i>-&gt; vec</i></dt><dd>The rows that refer to one key. It searches rows you already have and runs no query.</dd></div></dl>
 </section>
 <section class="flow" aria-labelledby="combining-filters"><h2 id="combining-filters">Combining filters</h2>
 <p>Everything from here on is in the library itself, imported with <code>use prime as p</code>.</p>
@@ -68,6 +117,16 @@
 <div><dt>p.error db <i>-&gt; bytes</i></dt><dd>Why the last operation failed. Empty when it succeeded.</dd></div>
 <div><dt>p.close db <i>-&gt; 1/0</i></dt><dd>Closes every connection. On a transaction handle, rolls it back.</dd></div></dl>
 </section>
+<section class="flow" aria-labelledby="passwords-and-time-limits"><h2 id="passwords-and-time-limits">Passwords and time limits</h2>
+<figure class="code" data-copy data-from="tests/docs/more.ultra#open"><figcaption><span>Open with a password and a five-second limit</span></figcaption><pre tabindex="0"><code>at:p.Server = p.server <span class="s">"127.0.0.1"</span> <span class="n">5432</span> <span class="s">"prime_scram"</span> <span class="s">"more"</span>
+at.password = env_get <span class="s">"PGPASSWORD"</span>
+at.limit_ms = <span class="n">5000</span>
+db = store.open_at at</code></pre></figure>
+<dl class="api"><div><dt>p.server host:lit port user:lit dbname:lit <i>-&gt; Server</i></dt><dd>Settings you can change before opening. <code>host</code>, <code>user</code>, <code>dbname</code> and <code>password</code> are <code>bytes</code>.</dd></div>
+<div><dt>p.connect_at at <i>-&gt; Db</i></dt><dd>Connects without checking any tables.</dd></div></dl>
+<p>A query may take 30 seconds unless you change <code>limit_ms</code>, and 0 means no limit from prime. Postgres stops a query that runs over, and the connection stays usable. If Postgres doesn’t respond at all, prime closes the connection two seconds later, and the error says that the change may or may not have been made.</p>
+<p>Passwords use SCRAM-SHA-256, the Postgres default. prime refuses servers that want the password in clear text or as MD5. A password doesn’t encrypt your data, so stay on one machine or a network you trust.</p>
+</section>
 <section class="flow" aria-labelledby="transactions"><h2 id="transactions">Transactions</h2>
 <dl class="api"><div><dt>p.begin db <i>-&gt; handle or 0</i></dt><dd>Starts a transaction on one connection. Use the handle in place of <code>db</code>. It can’t be nested.</dd></div>
 <div><dt>p.commit t <i>-&gt; 1/0</i></dt><dd>Keeps the changes. Returns 0 if an earlier statement failed, because Postgres rolls back instead.</dd></div>
@@ -75,8 +134,8 @@
 </section>
 <section class="flow" aria-labelledby="column-types"><h2 id="column-types">Column types</h2>
 <table><thead><tr><th scope="col">Declared</th><th scope="col">Postgres</th></tr></thead><tbody>
-<tr><td><code>int</code></td><td><code>bigint not null</code></td></tr><tr><td><code>bool</code></td><td><code>boolean not null</code></td></tr><tr><td><code>text</code></td><td><code>text not null</code></td></tr></tbody></table>
-<p>Add <code>primary</code> to an <code>int</code> column to make it the key, or <code>references projects</code> to point at another table’s key.</p>
+<tr><td><code>int</code></td><td><code>bigint not null</code></td></tr><tr><td><code>bool</code></td><td><code>boolean not null</code></td></tr><tr><td><code>text</code></td><td><code>text not null</code></td></tr><tr><td><code>time</code></td><td><code>timestamptz not null</code></td></tr></tbody></table>
+<p>Add <code>primary</code> to an <code>int</code> column to make it the key, or <code>references projects</code> to point at another table’s key. Add <code>maybe</code> before <code>references</code>, or on its own, to allow a missing value and drop the <code>not null</code>.</p>
 </section>
 <section class="flow" aria-labelledby="for-generated-code"><h2 id="for-generated-code">For generated code</h2>
 <p>Generated modules call these, and you should rarely want them yourself. With <code>p.exec</code> you write the SQL, so keep values out of it and pass them in <code>ps</code>.</p>
@@ -92,7 +151,7 @@
 <div><dt>p.check_table db table:lit cols:lit <i>-&gt; 1/0</i></dt><dd>Compares a table with a list such as <code>"key:int,name:text"</code>.</dd></div>
 <div><dt>p.fail db msg:lit <i>-&gt; 0</i></dt><dd>Records an error on <code>db</code>.</dd></div></dl>
 </section>
-<div class="next"><a href="choices.html">Back: Choices</a><a href="proof.html">Next: Proof</a></div>
+<div class="next"><a href="choices.html">Back: Choices</a><a href="changes.html">Next: Changing tables</a></div>
 </main>
 </div>
 <footer><div class="frame">

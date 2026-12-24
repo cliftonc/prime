@@ -1,11 +1,12 @@
-"""A fake Postgres that misbehaves on request, for tests/wire_faults.ultra.
+"""A fake Postgres that misbehaves on request, for the tests/wire_*.ultra files.
 
 The database name in the login picks the behaviour. Also watches the client:
-sending anything before login completes is recorded as a violation.
+sending anything before login completes is recorded as a violation, and so is
+showing the password or using the same random value for two logins.
 
 usage: wire_server.py <port-file>   (writes its port there, stops on SIGTERM)
 """
-import random, signal, socket, struct, sys, threading, time
+import base64, hashlib, hmac, random, signal, socket, struct, sys, threading, time
 
 violations = []
 
@@ -35,6 +36,7 @@ LOGIN = {
     "auth_clear": msg("R", struct.pack("!I", 3)),
     "auth_md5": msg("R", struct.pack("!I", 5) + b"salt"),
     "auth_sasl": msg("R", struct.pack("!I", 10) + b"SCRAM-SHA-256\0\0"),
+    "auth_from_nowhere": msg("R", struct.pack("!I", 11) + b"r=x,s=QUJD,i=4096"),
     "auth_gss": msg("R", struct.pack("!I", 7)),
     "login_eof": b"",
     "login_http": b"HTTP/1.1 400 Bad Request\r\n\r\n",
@@ -81,6 +83,135 @@ QUERY = {
 }
 
 
+# ---- Password logins ----
+PASSWORD = b"not-a-real-password"
+SALT = b"0123456789abcdef"
+nonces = set()
+
+
+def auth(kind, data=b""):
+    return msg("R", struct.pack("!I", kind) + data)
+
+
+def read_answer(s):
+    """The body of the client's next password message."""
+    tag, n = struct.unpack("!cI", read_exact(s, 5))
+    body = read_exact(s, n - 4)
+    if tag != b"p":
+        violations.append(f"expected a password message, got {tag!r}")
+    if PASSWORD in body or base64.b64encode(PASSWORD) in body:
+        violations.append("the client sent its password")
+    return body
+
+
+def quiet(s, why):
+    """The client must have nothing more to say, except goodbye."""
+    s.settimeout(0.2)
+    try:
+        got = s.recv(100)
+        if got:
+            violations.append(f"{why}: client sent {got[:20]!r}")
+    except socket.timeout:
+        pass
+
+
+def scram(s, how):
+    """Log the client in. Returns False if the login was spoiled on purpose."""
+    methods = {"plus_only": b"SCRAM-SHA-256-PLUS\0\0", "no_methods": b"\0", "odd_methods": b"SCRAM-SHA-256"}
+    s.sendall(auth(10, methods.get(how, b"SCRAM-SHA-256-PLUS\0SCRAM-SHA-256\0\0")))
+    if how in methods:
+        return quiet(s, how)
+    name, _, rest = read_answer(s).partition(b"\0")
+    first = rest[4:]
+    if name != b"SCRAM-SHA-256" or struct.unpack("!I", rest[:4])[0] != len(first) or not first.startswith(b"n,,n=,r="):
+        violations.append(f"bad first message {first!r}")
+    bare = first[3:]
+    nonce = bare[5:]
+    if len(nonce) != 24 or nonce in nonces:
+        violations.append(f"random value reused or short: {nonce!r}")
+    nonces.add(nonce)
+    if how == "skip_all":
+        s.sendall(HELLO)
+        return quiet(s, how)
+    if how == "sign_first":
+        s.sendall(auth(12, b"v=" + base64.b64encode(b"x" * 32)))
+        return quiet(s, how)
+    if how == "ask_again":
+        s.sendall(auth(10, b"SCRAM-SHA-256\0\0"))
+        return quiet(s, how)
+    if how == "then_clear":
+        s.sendall(auth(3))
+        return quiet(s, how)
+    rounds = {"huge": 2147483647, "zero": 0, "many": 1000000}.get(how, 4096)
+    theirs = {"other_nonce": b"A" * 40, "same_nonce": nonce}.get(how, nonce + b"server+part")
+    challenge = b"r=%s,s=%s,i=%d" % (theirs, base64.b64encode(SALT), rounds)
+    s.sendall(auth(11, challenge))
+    if how in ("huge", "zero", "other_nonce", "same_nonce"):
+        return quiet(s, how)
+
+    final = read_answer(s)
+    without, _, proof = final.rpartition(b",p=")
+    if without != b"c=biws,r=" + theirs:
+        violations.append(f"bad final message {final!r}")
+    sign = lambda key, text: hmac.new(key, text, hashlib.sha256).digest()
+    salted = hashlib.pbkdf2_hmac("sha256", PASSWORD, SALT, rounds)
+    signed = b",".join([bare, challenge, without])
+    stored = hashlib.sha256(sign(salted, b"Client Key")).digest()
+    key = bytes(a ^ b for a, b in zip(base64.b64decode(proof), sign(stored, signed)))
+    if hashlib.sha256(key).digest() != stored:
+        s.sendall(err(b"password authentication failed", b"28P01", b"FATAL"))
+        return False
+    mine = base64.b64encode(sign(sign(salted, b"Server Key"), signed))
+    if how == "bad_sign":
+        mine = base64.b64encode(sign(b"a guess", signed))
+    if how == "skip_final":
+        s.sendall(HELLO)
+        return quiet(s, how)
+    if how == "server_error":
+        s.sendall(auth(12, b"e=other-error") + HELLO)
+        return quiet(s, how)
+    if how == "no_ok":
+        s.sendall(auth(12, b"v=" + mine) + READY)
+        return quiet(s, how)
+    s.sendall(auth(12, b"v=" + mine) + HELLO)
+    if how == "bad_sign":
+        return quiet(s, how)
+    return True
+
+
+def damaged_scram(s, rng):
+    """A login with one of the server's three messages damaged."""
+    s.settimeout(0.1)  # a message cut short would leave both sides waiting
+    step = rng.randrange(3)
+    offer = auth(10, b"SCRAM-SHA-256\0\0")
+    s.sendall(mutate(offer, rng) if step == 0 else offer)
+    nonce = read_answer(s).rpartition(b"r=")[2]
+    challenge = auth(11, b"r=%sabc,s=%s,i=4096" % (nonce, base64.b64encode(SALT)))
+    s.sendall(mutate(challenge, rng) if step == 1 else challenge)
+    read_answer(s)
+    s.sendall(mutate(auth(12, b"v=" + base64.b64encode(b"x" * 32)) + HELLO, rng))
+
+
+# ---- Time limits ----
+NOTICE = msg("N", b"SNOTICE\0Mstill here\0\0")
+
+
+def dawdle(s, db):
+    """Never finish answering. Returns once the client has gone."""
+    if db == "stall_after_error":
+        s.sendall(err(b"it broke"))
+    if db in ("drip", "drip_rows"):
+        s.sendall(START)
+        while True:
+            s.sendall(NOTICE if db == "drip" else row(b"7", b"hello"))
+            time.sleep(0.05)
+    while db == "flood":
+        s.sendall(NOTICE * 1000)
+    s.settimeout(60)
+    while s.recv(65536):
+        pass
+
+
 def read_exact(s, n):
     out = b""
     while len(out) < n:
@@ -92,7 +223,7 @@ def read_exact(s, n):
 
 
 def read_until_sync(s, slow=False):
-    """Returns the Bind message's body."""
+    """Returns the Bind message's body, or a whole script."""
     bind = b""
     while True:
         tag = read_exact(s, 1)
@@ -106,6 +237,10 @@ def read_until_sync(s, slow=False):
             bind = body
         if tag == b"S":
             return bind
+        if tag == b"Q":
+            if not body.endswith(b"\0") or b"\0" in body[:-1]:
+                violations.append(f"bad script {body[:40]!r}")
+            return body
 
 
 def mutate(data, rng):
@@ -129,11 +264,16 @@ def serve(s):
     try:
         n = struct.unpack("!I", read_exact(s, 4))[0]
         parts = read_exact(s, n - 4)[4:].split(b"\0")
-        db = dict(zip(parts[::2], parts[1::2]))[b"database"].decode()
+        settings = dict(zip(parts[::2], parts[1::2]))
+        db = settings[b"database"].decode()
         rng = random.Random(db)
         if db.startswith("fuzzlogin"):
             s.sendall(mutate(HELLO, rng))
             return
+        if db == "login_drip":
+            while True:
+                s.sendall(NOTICE)
+                time.sleep(0.1)
         if db == "login_silent":
             time.sleep(12)
             return
@@ -157,15 +297,33 @@ def serve(s):
                 pass
             s.settimeout(None)
             s.sendall(HELLO[-1:])
+        elif db.startswith("fuzzscram"):
+            damaged_scram(s, rng)
+            return
+        elif db.startswith("scram_"):
+            if not scram(s, db[6:]):
+                return
+            db = "closes_after" if db == "scram_closes" else "ok"
         else:
             s.sendall(HELLO)
+        if db == "stall_write":
+            time.sleep(6)
+            return
         if db == "reset_mid_send":
             read_exact(s, 100000)
             s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             return
         while True:
             bind = read_until_sync(s, slow=db == "slow_read")
-            if db == "split" or db == "slow_login":
+            if db in ("stall", "stall_after_error", "drip", "drip_rows", "flood"):
+                return dawdle(s, db)
+            if db == "tx_stall":
+                s.sendall(START + msg("C", b"BEGIN\0") + msg("Z", b"T"))
+                db = "stall"
+            elif db == "settings" or db == "slow":
+                time.sleep(3 if db == "slow" else 0)
+                s.sendall(START + row(settings.get(b"statement_timeout", b"none")) + msg("C", b"SELECT 1\0") + READY)
+            elif db == "split" or db == "slow_login":
                 for b in GOOD:
                     s.sendall(bytes([b]))
             elif db == "slow_read":
@@ -183,7 +341,7 @@ def serve(s):
                 s.sendall(body)
                 if close:
                     return
-    except (EOFError, ConnectionError):
+    except (EOFError, ConnectionError, socket.timeout):
         pass
     finally:
         s.close()

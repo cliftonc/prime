@@ -1,0 +1,100 @@
+# The SQL that makes and changes tables. A name from a declaration is always
+# written in quotes, and holds nothing but lowercase letters, digits and _.
+use ./parse
+
+io put_name (o:bytes, name:bytes) # @effects(read,write,alloc)
+  bytes_push_u8 o '"'
+  bytes_push o name
+  bytes_push_u8 o '"'
+  return 0
+
+io put_type (o:bytes, kind) # @effects(read,write,alloc)
+  if kind == 1
+    bytes_push o "bigint"
+  elif kind == 2
+    bytes_push o "boolean"
+  elif kind == 4
+    bytes_push o "timestamptz"
+  else
+    bytes_push o "text"
+  end
+  return 0
+
+# references "projects" ("key")
+io put_target (o:bytes, tables:vec, c:Col) # @effects(read,write,alloc)
+  u:Table = find_table tables c.target
+  uk:Col = u.key
+  bytes_push o "references "
+  put_name o u.name
+  bytes_push o " ("
+  put_name o uk.name
+  bytes_push_u8 o ')'
+  return 0
+
+# One column as create table and add column write it.
+io put_column (o:bytes, tables:vec, c:Col) # @effects(read,write,alloc)
+  put_name o c.name
+  bytes_push_u8 o ' '
+  put_type o c.kind
+  if c.maybe == 0
+    bytes_push o " not null"
+  end
+  if c.primary == 1
+    bytes_push o " generated always as identity primary key"
+  end
+  if c.target != 0
+    bytes_push_u8 o ' '
+    put_target o tables c
+  end
+  return 0
+
+io put_create (o:bytes, tables:vec, t:Table) # @effects(read,write,alloc)
+  bytes_push o "create table "
+  put_name o t.name
+  bytes_push o " (\n"
+  cols:vec = t.cols
+  for i 0 (vec_len cols)
+    bytes_push o "  "
+    put_column o tables cols[i]
+    if i + 1 < vec_len cols
+      bytes_push_u8 o ','
+    end
+    bytes_push_u8 o '\n'
+  end
+  bytes_push o ");\n"
+  return 0
+
+# The value after starts, as SQL. Only text can hold characters that mean
+# something to Postgres: a quote is doubled, and a backslash is too, in the E''
+# form that reads it the same way whatever standard_conforming_strings says.
+io put_value (o:bytes, c:Col) # @effects(read,write,alloc)
+  v:bytes = c.starts
+  if c.kind == 1 || c.kind == 2
+    bytes_push o v
+    return 0
+  end
+  if c.kind == 4
+    if is_word v "now" == 1
+      bytes_push o "now()"
+      return 0
+    end
+    bytes_push_u8 o '\''
+    bytes_push o v
+    bytes_push_u8 o '\''
+    return 0
+  end
+  n = bytes_len v
+  if n > 0
+    if mem_find_u8 (bytes_ptr v) n '\\' >= 0
+      bytes_push_u8 o 'E'
+    end
+  end
+  bytes_push_u8 o '\''
+  for i 0 n
+    if v[i] == '\'' || v[i] == '\\'
+      bytes_push_u8 o v[i]
+    end
+    bytes_push_u8 o v[i]
+  end
+  bytes_push_u8 o '\''
+  return 0

@@ -14,6 +14,8 @@ is() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1"; echo "  expected: $2"; ec
 
 gen="$tmp/primegen"
 "$ULTRA" build "$root/tools/primegen" -o "$gen" >"$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; exit 1; }
+# Change files have their own script; it runs beside the rest.
+python3 -I "$here/changes.py" "$gen" >"$tmp/changes.log" 2>&1 &
 
 # Good declarations: exact output, the same from another folder and on a rerun.
 for src in "$here/tables.prime" "$here"/good/*.prime; do
@@ -61,6 +63,12 @@ mkdir "$tmp/locked"; chmod 555 "$tmp/locked"
 "$gen" "$here/tables.prime" "$tmp/locked" >/dev/null 2>&1; is "read-only folder: exit code" 1 $?
 is "read-only folder: nothing written" "" "$(ls -A "$tmp/locked")"
 chmod 755 "$tmp/locked"
+
+wait $!
+code=$?
+cat "$tmp/changes.log"
+passed=$((passed + $(grep -c '^ok' "$tmp/changes.log"))); failed=$((failed + $(grep -c '^FAIL' "$tmp/changes.log")))
+is "changes.py: exit code" 0 $code
 
 echo "passed $passed, failed $failed"
 [ $failed -eq 0 ]

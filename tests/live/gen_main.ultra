@@ -5,20 +5,7 @@ use prime as p
 use ./schema/store as store
 use ./schema/projects as projects
 use ./schema/issues as issues
-
-io want (got, expected, what) # @effects(read,write,alloc,io,state,trap)
-  name:bytes = p.lit what
-  if got == expected
-    println "ok   {name}"
-    return 0
-  end
-  println "FAIL {name}: got {got}, expected {expected}"
-  return 1
-
-io want_text (got:bytes, expected:bytes, what) # @effects(read,write,alloc,io,state,trap)
-  a = bytes_ptr got
-  b = bytes_ptr expected
-  return (want (str_eq a (bytes_len got) b (bytes_len expected)) 1 what)
+use ./gen_util
 
 # The keys of some rows, as "3,1,2,".
 io keys_of (found) # @effects(read,write,alloc,io,state,trap)
@@ -201,7 +188,9 @@ io everything_works (db) # @effects(read,write,alloc,io,state,trap)
   return bad
 
 io main () # @effects(read,write,alloc,io,state,trap)
-  db = store.open "127.0.0.1" 54341 "prime" "prime"
+  at:p.Server = p.server "127.0.0.1" 54341 "prime" "prime"
+  at.limit_ms = 20000
+  db = store.open_at at
   if arg_len 0 == 4
     good = p.ok db
     why:bytes = p.error db

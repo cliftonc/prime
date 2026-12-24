@@ -21,7 +21,16 @@ test declared_tables_are_compared
   assert (live_says db "bad column list")
   live_run db "alter table core_f alter column t drop not null"
   assert_eq (p.check_table db "core_f" "t:text") 0
-  assert (live_says db "allows NULL")
+  assert (live_says db "allows NULL, but is not declared maybe")
+  assert (p.check_table db "core_f" "key:int,t:text?")
+  assert_eq (p.check_table db "core_f" "n:int?") 0
+  assert (live_says db "column \"n\": declared maybe, but the database does not allow NULL")
+  assert_eq (p.check_table db "core_f" "n:?") 0
+  assert (live_says db "unknown type")
+  live_run db "alter table core_f add at timestamptz, add on_day timestamp"
+  assert (p.check_table db "core_f" "at:time?")
+  assert_eq (p.check_table db "core_f" "on_day:time?") 0
+  assert (live_says db "expected timestamp with time zone, found timestamp without time zone")
   p.close db
 end
 

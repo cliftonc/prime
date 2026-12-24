@@ -1,0 +1,5 @@
+# expect 5: put maybe before references in "parent"
+table things
+  key int primary
+  name text
+  parent int references things maybe

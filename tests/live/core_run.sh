@@ -9,12 +9,12 @@ export PRIME_TEST_PORT=$1
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-for name in values tx filters descriptor; do
+for name in values tx filters descriptor limits password; do
   ( "$ultra" test "$here/core_$name.ultra" >"$tmp/$name" 2>&1; echo $? >"$tmp/$name.rc" ) &
 done
 wait
 rc=0
-for name in values tx filters descriptor; do
+for name in values tx filters descriptor limits password; do
   echo "== core_$name"
   cat "$tmp/$name"
   [ "$(cat "$tmp/$name.rc")" = 0 ] || rc=1

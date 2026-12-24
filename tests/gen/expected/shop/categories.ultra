@@ -13,6 +13,8 @@ io key_over (v) # @effects(read,write,alloc)
   return (p.pred_int "key" 3 v)
 io key_under (v) # @effects(read,write,alloc)
   return (p.pred_int "key" 4 v)
+io key_in (ks) # @effects(read,write,alloc)
+  return (p.pred_in "key" ks)
 io user_is (v) # @effects(read,write,alloc)
   return (p.pred_text "user" 1 v)
 io user_not (v) # @effects(read,write,alloc)
@@ -89,6 +91,18 @@ io find (db, k) # @effects(read,write,alloc,io,state)
     return 0
   end
   return (_row r 0)
+
+# The key of each row, for a filter such as project_in. 0 if rows is 0.
+io keys (rows:vec) # @effects(read,write,alloc)
+  if rows == 0
+    return 0
+  end
+  out = vec_new (vec_len rows)
+  for n 0 (vec_len rows)
+    i:Category = rows[n]
+    vec_push out i.key
+  end
+  return out
 
 # Insert i and set i.key to the key Postgres chose.
 io add (db, i:Category) # @effects(read,write,alloc,io,state)

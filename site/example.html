@@ -19,11 +19,11 @@
 <path d="M384 0H404V100H384Z"/><path d="M412 0H462L450 19H412ZM412 41H452L440 60H412ZM412 81H462L450 100H412Z"/></g><path fill="var(--cream)" d="M490 0H514L496 42H478Z"/></svg><span aria-hidden="true">docs</span></a>
 <a class="out" href="https://github.com/cliftonc/prime">GitHub</a>
 <a class="out" href="https://ultra.leostera.dev">UltraLang site</a>
-<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html" aria-current="page">Example and limits</a></li></ul></nav></details>
+<details class="menu"><summary>Pages</summary><nav aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html" aria-current="page">Example and limits</a></li></ul></nav></details>
 </header>
 
 <div class="frame shell">
-<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html" aria-current="page">Example and limits</a></li></ul></nav>
+<nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="changes.html">Changing tables</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html" aria-current="page">Example and limits</a></li></ul></nav>
 <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#the-tracker">The tracker</a></li><li><a href="#run-the-tracker">Run the tracker</a></li><li><a href="#status-rules">Status rules</a></li><li><a href="#safe-handling-of-input">Safe handling of input</a></li><li><a href="#what-prime-can-t-do">What prime can’t do</a></li><li><a href="#licences">Licences</a></li></ul></nav>
 <main id="content" tabindex="-1">
 <section><p class="label">Example and limits</p><h1>An issue tracker, and the edges</h1><p class="lead">The example is a web app in one native binary. It keeps projects and their issues in Postgres, and all of its queries go through prime.</p></section>
@@ -63,18 +63,17 @@
 <p>There are no user accounts. Anyone using your Mac can change anything in it.</p>
 </section>
 <section class="flow" aria-labelledby="what-prime-can-t-do"><h2 id="what-prime-can-t-do">What prime can’t do</h2>
-<p>prime suits local tools and experiments. It isn’t ready for a production service, and the first four limits are why.</p>
-<dl class="pairs"><div><dt>Password login</dt><dd>prime can’t answer a password request. The server must trust local connections.</dd></div>
-<div><dt>Encryption</dt><dd>There is no TLS. Keep Postgres on the same machine.</dd></div>
-<div><dt>Query timeouts</dt><dd>If Postgres stalls in the middle of a query, your program waits with it.</dd></div>
+<p>prime suits local tools and experiments. It isn’t ready for a production service, and the first three limits are why.</p>
+<dl class="pairs"><div><dt>Encryption</dt><dd>There is no TLS. A password is never sent in clear text, but your queries and data are. Keep Postgres on the same machine or a network you trust.</dd></div>
 <div><dt>Memory</dt><dd>UltraLang doesn’t free what a function returned, so a long-running program grows. In our tests <code>find</code> kept 568 bytes per call, <code>save</code> 296, and <code>all</code> with 20 rows 6,376.</dd></div>
 <div><dt>Hang-ups</dt><dd>If Postgres closes the connection during a write, macOS can kill your program. Start it from a shell script that runs <code>trap '' PIPE</code> first.</dd></div>
-<div><dt>Joins</dt><dd>Each query reads one table. Load the project, then its issues.</dd></div>
-<div><dt>Nullable columns</dt><dd>Every column must be <code>not null</code>. A <code>NULL</code> in a result is an error.</dd></div>
-<div><dt>Dates and times</dt><dd>The types are <code>int</code>, <code>bool</code> and <code>text</code>. You could store a time as a number of seconds.</dd></div>
-<div><dt>Changing tables</dt><dd><code>primegen</code> writes SQL that creates tables. If a table already exists, you change it yourself, and <code>store.open</code> reports an error until the declaration matches.</dd></div>
-<div><dt>Circular references</dt><dd>A table can’t reference itself, and tables can’t reference each other in a loop.</dd></div>
+<div><dt>Joins</dt><dd>Each query reads one table. <a href="reference.html#related-rows">Related rows</a> load in a second query. There is no grouping or counting.</dd></div>
+<div><dt>Changing tables</dt><dd><a href="changes.html"><code>primegen</code> handles most changes</a>. A new type, or an optional column that becomes required, needs SQL from you. There is no undo command.</dd></div>
+<div><dt>Circular references</dt><dd>A table can reference itself through a <code>maybe</code> column. Tables can’t reference each other in a loop.</dd></div>
 <div><dt>Host names</dt><dd>One host, given as an IPv4 address or <code>localhost</code>. Other names aren’t looked up. A host of <code>fd:N</code> uses a descriptor that is already connected, which is how the browser demo reaches PGlite.</dd></div>
+<div><dt>Passwords</dt><dd>SCRAM-SHA-256 only, in printable ASCII. In WebAssembly prime has no safe source of random numbers, so it refuses to log in with one.</dd></div>
+<div><dt>Slow connections</dt><dd>The time limit covers queries and logging in. Reaching a host that never answers can still hang.</dd></div>
+<div><dt>Current time</dt><dd>UltraLang has no calendar clock. Ask Postgres for <code>now()</code>.</dd></div>
 <div><dt>Large values</dt><dd>A message to or from Postgres can be at most 16 MB.</dd></div>
 <div><dt>Other systems</dt><dd>Tested on a Mac with an Apple chip, and as WebAssembly in Chrome, with the UltraLang build described on the <a href="index.html#set-up-prime">Start page</a>.</dd></div></dl>
 </section>

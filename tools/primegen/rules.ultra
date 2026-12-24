@@ -1,0 +1,272 @@
+# When primegen may change a database.
+#
+# This is the code that runs, not a model beside it: apply.ultra asks one of
+# these transitions before each step and stops if the answer is 0.
+# `ultra check` tries every order of them.
+#
+#   rule_lock    0 not ours, 1 ours when Postgres last said so, 2 Postgres has said so
+#                inside the transaction that is open now
+#   rule_known   1 once the history was read under this lock and fits the files
+#   rule_fresh   1 if that history was empty
+#   rule_turn    the next file to run, counted 0, 1, 2, 0, 1, 2...
+#   rule_half    1 if a file that runs outside a transaction was started, and nobody
+#                has said whether it finished
+#   rule_step    0 between files, 1 a file is running in its transaction, 2 it may be
+#                recorded and committed, 3 a note that a file is about to start may be
+#                committed, 4 a file is running outside a transaction
+#   rule_over    1 once anything failed, or once a database was adopted
+#
+# A file's number is only kept in steps of three, which tells it apart from the
+# ones just before and after. apply.ultra also compares the whole list of names
+# with the history; that comparison is tested, not proven.
+#
+# UltraLang lets any file see a register, and a local variable of the same name
+# would write to it, so these all start with rule_.
+state PrimeChanges
+reg rule_lock 0..2 0
+reg rule_known 0..1 0
+reg rule_fresh 0..1 0
+reg rule_turn 0..2 0
+reg rule_half 0..1 0
+reg rule_step 0..4 0
+reg rule_over 0..1 0
+# What is really so in Postgres, which the rules can only learn by asking.
+#   rule_mine    1 while this program holds the lock
+#   rule_ran     like rule_turn, for the files that have in fact run
+#   rule_ended   1 once something has in fact failed, or been adopted
+reg rule_mine 0..1 0
+reg rule_ran 0..2 0
+reg rule_ended 0..1 0
+# Set by a transition if it ever does something a rule forbids.
+reg rule_bare 0..1 0
+reg rule_skipped 0..1 0
+reg rule_twice 0..1 0
+reg rule_late 0..1 0
+reg rule_guessed 0..1 0
+reg rule_torn 0..1 0
+reg rule_rewrote 0..1 0
+reg rule_unlike 0..1 0
+
+# Rule 1: nothing without the lock.
+inv nothing_without_the_lock expr rule_bare == 0
+# Rule 2: in order, and never twice.
+inv in_order expr rule_skipped == 0
+inv never_twice expr rule_twice == 0
+# Rule 3: nothing after a failure.
+inv nothing_after_a_failure expr rule_late == 0
+# Rule 4: a file is recorded only if all of it ran in the transaction that
+# records it.
+inv only_whole_files_are_recorded expr rule_torn == 0
+# Rule 5: outside a transaction, a file is noted as started before it runs, and
+# nothing else happens until someone has said how it ended.
+inv noted_before_it_runs expr rule_step != 4 || rule_half == 1
+inv unanswered_files_block expr rule_guessed == 0
+# Rule 6: only a database with no history, whose tables match, can be adopted.
+inv adopt_only_without_history expr rule_rewrote == 0
+inv adopt_only_what_matches expr rule_unlike == 0
+
+# Postgres gave us the lock.
+tx TAKE_LOCK () # @effects(state)
+  guard rule_over == 0
+  guard rule_lock == 0
+  rule_lock = 1
+  rule_mine = 1
+  1
+
+# Asked again inside a new transaction. The answer is the truth, so a yes can't
+# follow a loss; when the program runs, a no is simply refused.
+tx STILL_LOCKED (yes:0..1) # @effects(state)
+  guard yes == rule_mine
+  guard yes == 1
+  guard rule_lock != 0
+  rule_lock = 2
+  1
+
+# at is how many files the history holds. The history is written in the same
+# transactions as the files, so it is what really ran.
+tx READ_HISTORY (at:0..2, none:0..1, open:0..1) # @effects(state)
+  guard at >= 0 && at <= 2
+  guard none == 0 || (at == 0 && open == 0)
+  guard rule_over == 0
+  guard rule_known == 0
+  guard rule_lock == 2
+  guard rule_step == 0
+  rule_known = 1
+  rule_fresh = none
+  rule_turn = at
+  rule_ran = at
+  rule_half = open
+  rule_lock = 1
+  1
+
+# alone is 1 for a file that runs outside a transaction.
+tx START_FILE (at:0..2, alone:0..1) # @effects(state)
+  guard alone == 0 || alone == 1
+  guard rule_over == 0
+  guard rule_known == 1
+  guard rule_lock == 2
+  guard rule_half == 0
+  guard rule_step == 0
+  guard at == rule_turn
+  rule_bare = rule_bare | (rule_mine == 0)
+  rule_skipped = rule_skipped | (at - rule_ran == 1 || rule_ran - at == 2)
+  rule_twice = rule_twice | (rule_ran - at == 1 || at - rule_ran == 2 || rule_step != 0)
+  rule_late = rule_late | rule_ended
+  rule_guessed = rule_guessed | rule_half
+  rule_step = 1 + alone * 2
+  rule_lock = 1
+  1
+
+# The note is saved, so the file may run outside a transaction.
+tx NOTE_SAVED () # @effects(state)
+  guard rule_step == 3
+  rule_half = 1
+  rule_step = 4
+  1
+
+# whole is 1 if the transaction now open is the one the file started in.
+tx KEEP_FILE (whole:0..1) # @effects(state)
+  guard rule_step == 1 || rule_step == 4
+  guard whole == 1
+  guard rule_lock == 2
+  rule_bare = rule_bare | (rule_mine == 0)
+  rule_late = rule_late | rule_ended
+  rule_torn = rule_torn | (whole != 1)
+  rule_step = 2
+  rule_lock = 1
+  1
+
+# The commit went through.
+tx FILE_SAVED () # @effects(state)
+  guard rule_step == 2
+  rule_step = 0
+  rule_half = 0
+  rule_fresh = 0
+  rule_turn = if rule_turn == 2 then 0 else rule_turn + 1 end
+  rule_ran = if rule_ran == 2 then 0 else rule_ran + 1 end
+  1
+
+# Someone said how a started file ended: 1 it finished, 0 it did not.
+tx SETTLE (finished:0..1) # @effects(state)
+  guard finished == 0 || finished == 1
+  guard rule_over == 0
+  guard rule_known == 1
+  guard rule_lock == 2
+  guard rule_step == 0
+  guard rule_half == 1
+  rule_bare = rule_bare | (rule_mine == 0)
+  rule_late = rule_late | rule_ended
+  rule_half = 0
+  rule_turn = if rule_turn + finished == 3 then 0 else rule_turn + finished end
+  rule_ran = if rule_ran + finished == 3 then 0 else rule_ran + finished end
+  rule_lock = 1
+  1
+
+# Record every file without running any. Nothing may follow it.
+tx ADOPT (same:0..1) # @effects(state)
+  guard rule_over == 0
+  guard rule_known == 1
+  guard rule_lock == 2
+  guard rule_step == 0
+  guard rule_fresh == 1
+  guard same == 1
+  rule_bare = rule_bare | (rule_mine == 0)
+  rule_late = rule_late | rule_ended
+  rule_rewrote = rule_rewrote | (rule_fresh == 0)
+  rule_unlike = rule_unlike | (same != 1)
+  rule_over = 1
+  rule_ended = 1
+  rule_lock = 1
+  1
+
+# Always allowed, whatever was happening.
+tx STOP () # @effects(state)
+  rule_over = 1
+  rule_ended = 1
+  rule_step = 0
+  1
+
+# The next two are never called. They let the checker try what the world can do.
+
+# Postgres drops the lock when the connection ends or the file's SQL lets go of
+# it. Neither can happen between asking in a transaction and acting in it.
+tx WORLD_LOSES_LOCK () # @effects(state)
+  guard rule_lock != 2
+  rule_mine = 0
+  1
+
+# While the lock isn't ours, another primegen may run the next file.
+tx WORLD_RUNS_A_FILE () # @effects(state)
+  guard rule_mine == 0
+  rule_ran = if rule_ran == 2 then 0 else rule_ran + 1 end
+  1
+
+io _ready (at, open) # @effects(state)
+  TAKE_LOCK
+  STILL_LOCKED 1
+  return (READ_HISTORY at (at == 0) open)
+
+test a_file_runs_between_asking_and_saving
+  assert_eq (START_FILE 0 0) 0
+  assert_eq (_ready 0 0) 1
+  assert_eq (START_FILE 0 0) 0
+  assert_eq (STILL_LOCKED 1) 1
+  assert_eq (START_FILE 1 0) 0
+  assert_eq (START_FILE 2 0) 0
+  assert_eq (START_FILE 0 0) 1
+  assert_eq (START_FILE 0 0) 0
+  assert_eq (KEEP_FILE 1) 0
+  assert_eq (STILL_LOCKED 1) 1
+  assert_eq (KEEP_FILE 0) 0
+  assert_eq (KEEP_FILE 1) 1
+  assert_eq (FILE_SAVED) 1
+  assert_eq (STILL_LOCKED 1) 1
+  assert_eq (START_FILE 0 0) 0
+  assert_eq (START_FILE 1 0) 1
+end
+
+test a_lost_lock_or_a_failure_ends_it
+  assert_eq (_ready 2 0) 1
+  assert_eq (STILL_LOCKED 0) 0
+  assert_eq (START_FILE 2 0) 0
+  assert_eq (STILL_LOCKED 1) 1
+  assert_eq (START_FILE 2 0) 1
+  assert_eq (STOP) 1
+  assert_eq (STILL_LOCKED 1) 1
+  assert_eq (KEEP_FILE 1) 0
+  assert_eq (START_FILE 2 0) 0
+  assert_eq (ADOPT 1) 0
+end
+
+test an_unanswered_file_blocks_until_settled
+  assert_eq (_ready 1 1) 1
+  STILL_LOCKED 1
+  assert_eq (START_FILE 1 0) 0
+  assert_eq (SETTLE 1) 1
+  STILL_LOCKED 1
+  assert_eq (SETTLE 1) 0
+  assert_eq (START_FILE 1 0) 0
+  assert_eq (START_FILE 2 1) 1
+  assert_eq (KEEP_FILE 1) 0
+  assert_eq (NOTE_SAVED) 1
+  STILL_LOCKED 1
+  assert_eq (KEEP_FILE 1) 1
+  assert_eq (FILE_SAVED) 1
+  STILL_LOCKED 1
+  assert_eq (START_FILE 0 0) 1
+end
+
+test only_an_empty_history_can_be_adopted
+  assert_eq (_ready 1 0) 1
+  STILL_LOCKED 1
+  assert_eq (ADOPT 1) 0
+end
+
+test adopting_is_the_last_step
+  assert_eq (_ready 0 0) 1
+  STILL_LOCKED 1
+  assert_eq (ADOPT 0) 0
+  assert_eq (ADOPT 1) 1
+  STILL_LOCKED 1
+  assert_eq (START_FILE 0 0) 0
+end

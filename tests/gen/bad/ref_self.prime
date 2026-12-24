@@ -1,4 +1,4 @@
-# expect 5: references form a loop, so no first row could ever be added: "things"
+# expect 5: a column that references its own table must be maybe, or no first row could ever be added: "parent"
 table things
   key int primary
   name text

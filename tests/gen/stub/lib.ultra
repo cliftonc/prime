@@ -11,6 +11,8 @@ io connect (h, po, u, d) # @effects(read,write,alloc,io,state)
   return 1
 io connect_buf (h, po, u, d) # @effects(read,write,alloc,io,state)
   return 1
+io connect_at (at) # @effects(read,write,alloc,io,state)
+  return 1
 io ok (db) # @effects(read)
   return 1
 io check_table (db, t, c) # @effects(read,write,alloc,io,state)
@@ -18,9 +20,7 @@ io check_table (db, t, c) # @effects(read,write,alloc,io,state)
   b:bytes = lit c
   println "CHECK {a} {b}"
   return 1
-io fail (db, m) # @effects(read,write,alloc,io,state)
-  a:bytes = lit m
-  println "FAIL {a}"
+io fail (db, m) # @effects(read,write,alloc)
   return 0
 io _pred (c, o, k) # @effects(read,write,alloc)
   b = bytes_new 32
@@ -39,8 +39,22 @@ io pred_bool (c, o, v) # @effects(read,write,alloc)
   return (_pred c o "b")
 io pred_text (c, o, v) # @effects(read,write,alloc)
   return (_pred c o "t")
+io pred_time (c, o, v) # @effects(read,write,alloc)
+  return (_pred c o "m")
+io pred_in (c, ks) # @effects(read,write,alloc)
+  return (_pred c 9 "v")
+io distinct (ks) # @effects(read,write,alloc)
+  return ks
+io pred_missing (c) # @effects(read,write,alloc)
+  return (_pred c 10 "-")
+io pred_present (c) # @effects(read,write,alloc)
+  return (_pred c 11 "-")
+io order_maybe (c) # @effects(read,write,alloc)
+  return (_pred c 9 "n")
 io order_col (c) # @effects(read,write,alloc)
   return (_pred c 9 "o")
+io down (o) # @effects(read,write,alloc)
+  return o
 io render (o:bytes, ps:vec, e:bytes) # @effects(read,write,alloc)
   vec_push ps 0
   bytes_push o e
@@ -57,6 +71,12 @@ io param_bool (ps:vec, v) # @effects(read,write,alloc)
 io param_text (ps:vec, v) # @effects(read,write,alloc)
   vec_push ps v
   return 0
+io param_time (ps:vec, v) # @effects(read,write,alloc)
+  vec_push ps v
+  return 0
+io param_null (ps:vec) # @effects(read,write,alloc)
+  vec_push ps 0
+  return 0
 io exec (db, sql:bytes, ps:vec) # @effects(read,write,alloc,io,state)
   println "SQL {sql} [{vec_len ps}]"
   return 1
@@ -70,6 +90,10 @@ io cell_bool (r, a, b) # @effects(read)
   return 1
 io cell_text (r, a, b) # @effects(read,write,alloc)
   return (lit "txt")
+io cell_time (r, a, b) # @effects(read)
+  return (b + 100)
+io times_fit (db, r, i, w) # @effects(read,write,alloc)
+  return 1
 io both (a:bytes, b:bytes) # @effects(read,write,alloc)
   c = bytes_new 32
   bytes_push c a

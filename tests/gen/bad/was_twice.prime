@@ -1,0 +1,4 @@
+# expect 4: was is given twice for "n"
+table things
+  key int primary
+  n int was a was b

@@ -1,0 +1,138 @@
+# Password logins against a server that cheats. Run with wire_run.sh. The server
+# does its own SCRAM arithmetic, in Python, and also reports it if prime ever
+# shows the password or uses the same random value twice.
+use prime as p
+use ./wire_util
+
+io _login (name, password:bytes) # @effects(read,write,alloc,io,state,trap)
+  at:p.Server = fake_at name
+  at.password = password
+  return (p.connect_at at)
+
+# Logging in must fail with this in the message, and never show the password.
+io _refused (name, want) # @effects(read,write,alloc,io,state,trap)
+  secret:bytes = p.lit "not-a-real-password"
+  db = _login name secret
+  good = (p.ok db) == 0 && (fake_says db want)
+  e:bytes = p.error db
+  if (mem_find (bytes_ptr e) (bytes_len e) (bytes_ptr secret) (bytes_len secret)) >= 0
+    good = 0
+  end
+  p.close db
+  if good == 0
+    n:bytes = p.lit name
+    println "    in {n}"
+  end
+  return good
+
+test the_right_password_gets_in
+  for i 0 20
+    db = _login "scram_ok" (p.lit "not-a-real-password")
+    assert (p.ok db)
+    assert_eq (p.cell_int (fake_ask db) 0 0) 7
+    p.close db
+  end
+end
+
+test the_most_rounds_allowed_still_fit_in_a_login
+  db = _login "scram_many" (p.lit "not-a-real-password")
+  assert (p.ok db)
+  p.close db
+end
+
+test the_wrong_password_does_not
+  db = _login "scram_ok" (p.lit "not-a-real-passwore")
+  assert_eq (p.ok db) 0
+  assert (fake_says db "password authentication failed (SQLSTATE 28P01)")
+end
+
+test no_password_to_give
+  assert (fake_says (_login "scram_ok" 0) "none was given")
+  assert (fake_says (_login "scram_ok" (bytes_new 1)) "none was given")
+  assert (fake_says (p.connect_at (fake_at "auth_sasl")) "none was given")
+end
+
+test a_password_nobody_asks_for_is_kept_back
+  db = _login "ok" (p.lit "not-a-real-password")
+  assert (p.ok db)
+  assert_eq (p.cell_int (fake_ask db) 0 0) 7
+  p.close db
+end
+
+# The server also fails the run if prime answers any of these.
+test unsafe_methods_are_refused
+  assert (_refused "auth_clear" "wants the password in clear text")
+  assert (_refused "auth_md5" "MD5 password")
+  assert (_refused "auth_gss" "login method is not supported yet")
+  assert (_refused "scram_plus_only" "does not offer SCRAM-SHA-256")
+  assert (_refused "scram_no_methods" "does not offer SCRAM-SHA-256")
+  assert (_refused "scram_odd_methods" "does not offer SCRAM-SHA-256")
+  assert (_refused "scram_then_clear" "clear text")
+end
+
+test the_server_must_prove_itself_too
+  assert (_refused "scram_bad_sign" "could not prove that it knows the password")
+  assert (_refused "scram_server_error" "could not prove that it knows the password")
+  assert (_refused "scram_skip_final" "without proving that it knows the password")
+  assert (_refused "scram_skip_all" "without proving that it knows the password")
+  assert (_refused "scram_no_ok" "malformed login reply")
+end
+
+test steps_out_of_order
+  assert (_refused "scram_sign_first" "malformed login reply")
+  assert (_refused "scram_ask_again" "malformed login reply")
+  assert (_refused "auth_from_nowhere" "malformed login reply")
+end
+
+test dishonest_challenges
+  assert (_refused "scram_huge" "unreasonable number of password rounds")
+  assert (_refused "scram_zero" "unreasonable number of password rounds")
+  assert (_refused "scram_other_nonce" "did not use the random value")
+  assert (_refused "scram_same_nonce" "did not use the random value")
+end
+
+test passwords_prime_cannot_use
+  b = p.lit "caf"
+  bytes_push_u8 b 0xc3
+  bytes_push_u8 b 0xa9
+  assert (fake_says (_login "scram_ok" b) "use printable ASCII")
+end
+
+# The server hangs up after every answer, so each query has to log in again.
+test new_connections_log_in_too
+  secret:bytes = p.lit "not-a-real-password"
+  at:p.Server = fake_at "scram_closes"
+  at.password = secret
+  db = p.connect_at at
+  # Changing the settings afterwards changes nothing.
+  bytes_clear secret
+  at.password = 0
+  for i 0 5
+    assert_eq (p.cell_int (fake_ask db) 0 0) 7
+    fake_nap 20
+  end
+  p.close db
+end
+
+test damaged_password_logins_never_crash
+  for i 0 300
+    name = p.lit "fuzzscram"
+    bytes_push_i64 name i
+    at:p.Server = fake_at "x"
+    at.dbname = name
+    at.password = p.lit "not-a-real-password"
+    db = p.connect_at at
+    # The signature is always wrong, so none of them may get in.
+    assert_eq (p.ok db) 0
+    assert (bytes_len (p.error db))
+    p.close db
+  end
+end
+
+# One limit for the whole login, however much the server has to say.
+test a_login_that_never_ends
+  t = clock_ns
+  assert (_refused "login_drip" "did not answer in time")
+  ms = ((clock_ns) - t) / 1000000
+  assert (ms >= 9900 && ms < 11500)
+end

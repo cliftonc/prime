@@ -1,0 +1,7 @@
+# expect 7: references form a loop between tables, so neither can be created first: "things"
+table things
+  key int primary
+  other int maybe references others
+table others
+  key int primary
+  thing int maybe references things

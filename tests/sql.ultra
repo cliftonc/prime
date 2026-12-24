@@ -24,6 +24,71 @@ test each_comparison
   assert_eq (vec_len ps) 4
 end
 
+test missing_values_and_times
+  ps = vec_new 4
+  assert (_text_is (_sql ps (p.pred_missing "due")) "\"due\" is null")
+  assert (_text_is (_sql ps (p.pred_present "due")) "\"due\" is not null")
+  assert_eq (vec_len ps) 0
+  assert (_text_is (_sql ps (p.pred_int "n" 8 7)) "\"n\" is distinct from $1")
+  assert (_text_is (_sql ps (p.pred_time "due" 4 1798093895000001)) "\"due\" < $2")
+  assert_eq (vec_len ps) 2
+  assert (_text_is ps[1] "2026-12-24T06:31:35.000001Z")
+  # A time that can't be stored is left missing, which the query then reports.
+  p.param_time ps (p.time_from (p.lit "soon"))
+  assert_eq ps[2] 0
+  p.param_null ps
+  assert (ps[3] != 0)
+end
+
+test a_list_is_one_parameter
+  ps = vec_new 4
+  ks = vec_new 3
+  assert (_text_is (_sql ps (p.pred_in "org" ks)) "\"org\" = any($1)")
+  assert (_text_is ps[0] "{}")
+  vec_push ks 5
+  vec_push ks (0 - 9223372036854775807 - 1)
+  vec_push ks 0
+  assert (_text_is (_sql ps (p.pred_in "org" ks)) "\"org\" = any($2)")
+  assert (_text_is ps[1] "{5,-9223372036854775808,0}")
+  # No list at all is a mistake, not an empty list.
+  _sql ps (p.pred_in "org" 0)
+  assert_eq ps[2] 0
+end
+
+# Compared with a plain search: sorted, the same numbers, each once.
+test distinct_sorts_and_drops_repeats
+  for n 0 200
+    ks = vec_new 8
+    s = n * 7919 + 1
+    for k 0 n
+      s = (s * 1103515245 + 12345) & 0x7fffffff
+      vec_push ks ((s >> 8) % (1 + n % 50) - 20)
+    end
+    found = 0
+    for v (0 - 20) 30
+      for k 0 n
+        if ks[k] == v
+          found += 1
+          break
+        end
+      end
+    end
+    p.distinct ks
+    assert_eq (vec_len ks) found
+    for k 1 (vec_len ks)
+      assert (ks[k - 1] < ks[k])
+    end
+  end
+  top = 9223372036854775807
+  ends = vec_new 4
+  vec_push ends top
+  vec_push ends (0 - top - 1)
+  vec_push ends top
+  p.distinct ends
+  assert_eq (vec_len ends) 2
+  assert_eq ends[0] (0 - top - 1)
+end
+
 test both_and_either_nest
   ps = vec_new 4
   a = p.pred_int "a" 1 1
@@ -65,6 +130,13 @@ test ordering
   bytes_push o "|"
   p.render_order o (p.up (p.down (p.order_col "due")))
   assert (_text_is o "\"due\"|\"due\" desc|\"due\"")
+  bytes_clear o
+  p.render_order o (p.order_maybe "due")
+  bytes_push o "|"
+  p.render_order o (p.down (p.order_maybe "due"))
+  bytes_push o "|"
+  p.render_order o (p.down (p.up (p.down (p.order_maybe "due"))))
+  assert (_text_is o "\"due\"|\"due\" desc nulls last|\"due\" desc nulls last")
 end
 
 io _next (s) # @effects(read,write,alloc,io,state,trap)

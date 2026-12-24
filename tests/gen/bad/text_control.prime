@@ -1,0 +1,4 @@
+# expect 4: text in quotes cannot contain control characters
+table things
+  key int primary
+  t text starts "a; b"

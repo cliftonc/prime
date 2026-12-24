@@ -1,0 +1,4 @@
+# expect 4: starts needs text in double quotes for a text column, not "low"
+table things
+  key int primary
+  t text starts low

@@ -97,13 +97,14 @@ io listed (w:bytes, spaced) # @effects(read,write,alloc)
 io table_is_builtin (w:bytes) # @effects(read,write,alloc)
   return (listed w " abs actor_id actor_ref add alloc and array assert assert_eq assert_ne atomic_fence atomic_store_i64 atomic_store_u32 break bswap bytes call const_get const_len const_str_len const_str_ptr consume continue defer div divz elif else end eq errdefer fiber_new fiber_result fiber_step for for_lines ge gt guard if io_call le linear lt map match max min mod mul ne neg new not offsetof or pcall pmatch pmatch_env print print_i64 println probe psend reg_get reg_set rem ret return rotr sel shl shr sizeof slice sub then uge ugt ule ult use ushr vec view while xor ")
 
-# "p" is prime itself in app code, store.ultra is ours, and Postgres looks in
-# pg_catalog before it looks at the tables here.
+# "p" is prime itself in app code, store.ultra is ours, prime_changes is where
+# primegen apply keeps its history, and Postgres looks in pg_catalog before it
+# looks at the tables here.
 io table_is_taken (w:bytes) # @effects(read,write,alloc)
   if bytes_len w >= 3 && w[0] == 'p' && w[1] == 'g' && w[2] == '_'
     return 1
   end
-  return (listed w " p store ")
+  return (listed w " p store prime_changes ")
 
 # "if x.then" and "if x.if then" do not parse.
 io column_is_builtin (w:bytes) # @effects(read,write,alloc)

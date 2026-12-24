@@ -37,13 +37,13 @@ It starts its own temporary Postgres and stops it afterwards.
 
 1. **A passing `scripts/verify.sh`**. If you change which names `primegen` rejects, run `scripts/verify.sh --names` too.
 2. **Tests** for any change in behaviour. The checker can't see inside I/O code, so a proof doesn't replace them.
-3. **A broken copy for any new rule**. Add the mistake it should catch to `tests/broken/mutations.txt`. A rule that never fails proves nothing.
+3. **A broken copy for any new rule**. Add the mistake it should catch to `tests/broken/mutations.txt`, or `tests/broken/changes.txt` for `primegen`'s rules. A rule that never fails proves nothing.
 4. **Regenerated files**, never edited by hand:
 
    | File | Comes from |
    |---|---|
    | `lib/prime/pool.ultra` | `tests/pool.template`, through `tests/pool_gen.py` |
-   | `examples/tracker/schema/*.ultra` and `schema.sql` | `tables.prime`, through `primegen` |
+   | `examples/tracker/schema/*.ultra`, `schema.sql` and `changes/` | `tables.prime`, through `primegen` |
    | `tests/gen/expected` | `sh tests/gen/run.sh --update`; read the diff before you keep it |
 
 5. **Documentation** that matches: the README, and the pages in `site`.

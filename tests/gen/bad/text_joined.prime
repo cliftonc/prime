@@ -1,0 +1,4 @@
+# expect 4: expected a space after the closing quote; write a quote inside text as ""
+table things
+  key int primary
+  t text starts "a"b

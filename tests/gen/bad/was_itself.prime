@@ -1,0 +1,4 @@
+# expect 4: was needs the old name, but this is the name it has now: "n"
+table things
+  key int primary
+  n int was n

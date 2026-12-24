@@ -1,0 +1,4 @@
+# expect 2: expected "was" but found "from"
+table things as Thing from a
+  key int primary
+  n int

@@ -13,10 +13,12 @@ shell profile, or replacing a file that already exists.
    - git, and the GitHub CLI signed in (gh auth status). If it isn't signed in,
      ask the user to run gh auth login.
    - Postgres on this computer, with psql and createdb. prime was tested with
-     Postgres 18. It must accept a login without a password on 127.0.0.1:
+     Postgres 18. See whether it lets the user in without a password:
        psql -w -h 127.0.0.1 -d postgres -c 'select 1'
-     prime can't send a password. If this fails, tell the user. Don't change how
-     their server checks logins.
+     If it wants one, prime can give it (SCRAM-SHA-256 only):
+     https://prime.infinitesoftwarefactory.com/reference.html#passwords-and-time-limits
+     Never write the password in the code or show it. Don't change how the
+     server checks logins.
 
 2. Get prime
 

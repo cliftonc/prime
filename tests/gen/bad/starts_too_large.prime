@@ -1,0 +1,4 @@
+# expect 4: this number is too large for an int column: "9223372036854775808"
+table things
+  key int primary
+  n int starts 9223372036854775808

@@ -6,15 +6,19 @@
 use ./pool
 use ./row
 use ./sql as sq
+use ./scram
 
 # slot   which of the pool's connections this is
 # fd     socket, -1 when closed
 # leases counts every lease; the newest number is the only one that works
 # inb    bytes received, used from pos; outb is what we are about to send
 # poll   watches fd; waits is what for: 1 to read, 2 to write
+# limit  how long a query may take in ms, 0 for as long as it likes
+# scram  working space for password logins, made by the first one
+# until  when the query in flight has taken too long
 # given  1 once this connection has used a descriptor from outside, "fd:N"
 # The buffers are kept and reused, because UltraLang can't free them.
-struct PrimeConn (slot, fd, leases, asks, inb, outb, spare, chunk, tag, poll, waits, given, evs, seen, pos, cells, text, word, none)
+struct PrimeConn (slot, fd, leases, asks, inb, outb, spare, chunk, tag, poll, waits, given, limit, until, scram, evs, seen, pos, cells, text, word, none)
 
 # Largest single message accepted or sent, and largest whole result.
 io _MAX_MESSAGE () # @effects(pure)
@@ -23,6 +27,16 @@ io _MAX_RESULT () # @effects(pure)
   return 268435456
 io _LOGIN_MS () # @effects(pure)
   return 10000
+# Postgres stops a slow query itself. It gets this much longer to say so before
+# prime gives up on it.
+io _GRACE_MS () # @effects(pure)
+  return 2000
+# The longest limit Postgres accepts.
+io _MAX_LIMIT_MS () # @effects(pure)
+  return 2147483647
+# For the parts of closing and checking a connection that should be instant.
+io _MOMENT_MS () # @effects(pure)
+  return 1000
 
 io prime_conn_new (slot) # @effects(write,alloc)
   c:PrimeConn = alloc PrimeConn
@@ -38,6 +52,9 @@ io prime_conn_new (slot) # @effects(write,alloc)
   c.poll = 0 - 1
   c.waits = 0
   c.given = 0
+  c.limit = 0
+  c.until = 0
+  c.scram = 0
   c.evs = vec_new 4
   c.seen = vec_new 4
   c.pos = 0
@@ -122,10 +139,14 @@ io _write_query (o:bytes, sql:bytes, ps:vec, err:bytes) # @effects(read,write,al
   for i 0 (vec_len ps)
     size_at = bytes_len o
     _be32 o 0
-    if (prime_param_write o ps i) == 0
-      return (prime_say err "a text parameter is missing its value")
+    wrote = prime_param_write o ps i
+    if wrote == 0
+      return (prime_say err "a value is missing, or is a time that prime cannot store; nothing was sent")
     end
     n = (bytes_len o) - size_at - 4
+    if wrote == 2
+      n = 0 - 1
+    end
     if (bytes_len o) - bind > (_MAX_MESSAGE)
       return (prime_say err "values are larger than prime's 16 MB message limit")
     end
@@ -144,6 +165,27 @@ io _write_query (o:bytes, sql:bytes, ps:vec, err:bytes) # @effects(read,write,al
   _be32 o 0
   bytes_push_u8 o 'S'
   _be32 o 4
+  return 1
+
+# A script: SQL that may hold several statements and can't have parameters.
+io _write_script (o:bytes, sql:bytes, err:bytes) # @effects(read,write,alloc)
+  bytes_clear o
+  if sql == 0
+    return (prime_say err "missing SQL")
+  end
+  if _has_nul sql
+    return (prime_say err "SQL contains a zero byte")
+  end
+  if bytes_len sql > (_MAX_MESSAGE)
+    return (prime_say err "SQL is larger than prime's 16 MB message limit")
+  end
+  bytes_push_u8 o 'Q'
+  _be32 o 0
+  if bytes_len sql > 0
+    bytes_push o sql
+  end
+  bytes_push_u8 o 0
+  _patch o 1 ((bytes_len o) - 1)
   return 1
 
 # ---- Reading messages ----
@@ -291,7 +333,7 @@ io _changed (tag:bytes) # @effects(read)
 
 # A host of "fd:N" means descriptor N is already connected to Postgres, for
 # places where prime can't open or watch a socket itself, such as WebAssembly.
-# Reads and writes on it simply block, so there is no login time limit, and a
+# Reads and writes on it simply block, so there are no time limits, and a
 # goodbye sent between queries is only noticed by the next query. It is one
 # connection and can't be opened again, so only connection 0 may use it, once.
 
@@ -301,6 +343,26 @@ io _changed (tag:bytes) # @effects(read)
 # as few and large as possible, with 1 ms between them so a reset can show up. A
 # reset landing at the exact moment of a write is still fatal. Starting it from a
 # shell with `trap '' PIPE` removes the risk; prime then reports a lost connection.
+
+# Time limits are moments on this clock, in ns: 0 means never, 1 is always past.
+io _until (ms) # @effects(io)
+  return (clock_ns) + ms * 1000000
+
+io _past (until) # @effects(io)
+  return until != 0 && (clock_ns) >= until
+
+# Roughly how many ms are left, or -1 if there is no limit. It can be a little
+# short, so look at _past again after waiting this long. Dividing properly would
+# add `trap` to the effects of every function in prime.
+io _left (until) # @effects(io)
+  if until == 0
+    return -1
+  end
+  ns = until - (clock_ns)
+  if ns <= 0
+    return 0
+  end
+  return 1 + (ns >> 20)
 
 # Wait to read (1) or write (2). Returns the events, 0 if nothing happened in
 # ms, or 4 if the connection is gone. A negative ms waits for as long as it takes.
@@ -328,11 +390,18 @@ io _wait (c:PrimeConn, mask, ms) # @effects(read,write,alloc,io)
   end
   return all
 
-io _send (c:PrimeConn, o:bytes) # @effects(read,write,alloc,io)
+# 1 if all of it was sent, 0 if the connection is gone, -1 if time ran out.
+io _send (c:PrimeConn, o:bytes, until) # @effects(read,write,alloc,io)
   off = 0
   part:bytes = c.spare
   while off < bytes_len o
-    ready = _wait c 2 (0 - 1)
+    if (_past until) && c.given == 0
+      return -1
+    end
+    ready = _wait c 2 (_left until)
+    if ready == 0
+      continue
+    end
     if off > 0 && (ready & 4) == 0
       ready = (_wait c 1 1) | (_wait c 2 0)
     end
@@ -359,8 +428,8 @@ io _send (c:PrimeConn, o:bytes) # @effects(read,write,alloc,io)
   end
   return 1
 
-# Read once. 1 got bytes, 0 disconnected, -1 nothing arrived within ms.
-io _fill (c:PrimeConn, ms) # @effects(read,write,alloc,io)
+# Read once. 1 got bytes, 0 disconnected, -1 nothing arrived in time.
+io _fill (c:PrimeConn, until) # @effects(read,write,alloc,io)
   b:bytes = c.inb
   if c.pos > 0
     left = (bytes_len b) - c.pos
@@ -375,12 +444,12 @@ io _fill (c:PrimeConn, ms) # @effects(read,write,alloc,io)
     end
     c.pos = 0
   end
-  if c.given && ms == 0
+  if c.given && until == 1
     return -1
   end
   n = io_read c.fd c.chunk 16384
   while n == -2 && c.given == 0
-    if (_wait c 1 ms) == 0
+    if (_wait c 1 (_left until)) == 0
       return -1
     end
     n = io_read c.fd c.chunk 16384
@@ -406,7 +475,7 @@ io prime_conn_close (c:PrimeConn) # @effects(read,write,alloc,io,state)
     bytes_clear o
     bytes_push_u8 o 'X'
     _be32 o 4
-    _send c o
+    _send c o (_until (_MOMENT_MS))
   end
   POOL_CLOSE c.slot
   if c.given == 0
@@ -429,8 +498,10 @@ io _drop (c:PrimeConn, err:bytes, why) # @effects(read,write,alloc,io,state)
   end
   return 0
 
-# The next whole message's size, reading as needed; 0 after closing.
-io _next (c:PrimeConn, err:bytes, ms, lost) # @effects(read,write,alloc,io,state)
+# The next whole message's size, reading as needed. 0 after closing, with `lost`
+# as the reason if the server hung up or `late` if time ran out; a reason of 0
+# leaves err alone.
+io _next (c:PrimeConn, err:bytes, until, lost, late) # @effects(read,write,alloc,io,state)
   b:bytes = c.inb
   while 1
     n = _message b c.pos
@@ -443,10 +514,11 @@ io _next (c:PrimeConn, err:bytes, ms, lost) # @effects(read,write,alloc,io,state
     if n == -2
       return (_drop c err "the server sent a row over prime's 16 MB limit; connection closed")
     end
-    got = _fill c ms
-    if got == -1
-      return (_drop c err "the server did not answer in time; connection closed")
+    # Looked at every time, so a server that keeps talking can't outlast it.
+    if (_past until) && c.given == 0
+      return (_drop c err late)
     end
+    got = _fill c until
     if got == 0
       return (_drop c err lost)
     end
@@ -509,8 +581,110 @@ io _descriptor (host:bytes) # @effects(read)
   end
   return fd
 
+# n bytes from the operating system's cryptographic generator, or 0 if there
+# isn't one, as in most WebAssembly hosts. Never make them up some other way: a
+# guessable value lets a recorded login be played back.
+io _random (p, n) # @effects(read,write,alloc,io)
+  fd = fd_open "/dev/urandom" 0
+  if fd < 0
+    return 0
+  end
+  got = 0
+  while got < n
+    more = io_read fd (p + got) (n - got)
+    if more <= 0
+      io_close fd
+      return 0
+    end
+    got += more
+  end
+  io_close fd
+  return 1
+
+# The server's list of login methods: each ends with a zero, and so does the list.
+io _offers_scram (p, n) # @effects(read)
+  at0 = 0
+  while at0 < n
+    size = mem_find_u8 (p + at0) (n - at0) 0
+    if size < 1
+      return 0
+    end
+    if str_eq (p + at0) size "SCRAM-SHA-256"
+      return 1
+    end
+    at0 += size + 1
+  end
+  return 0
+
+# Send our half of a password exchange. `first` names the method as well.
+io _say_scram (c:PrimeConn, s:PrimeScram, first, until) # @effects(read,write,alloc,io)
+  o:bytes = c.outb
+  out:bytes = s.out
+  bytes_clear o
+  bytes_push_u8 o 'p'
+  _be32 o 0
+  if first
+    bytes_push o "SCRAM-SHA-256"
+    bytes_push_u8 o 0
+    _be32 o (bytes_len out)
+  end
+  bytes_push o out
+  _patch o 1 ((bytes_len o) - 1)
+  return (_send c o until)
+
+# One step of a password login. `step` is how far it had got: 0 not started,
+# 1 we have said hello, 2 we have sent our proof, 3 the server has sent its own.
+# Returns the next step, or 0 after closing.
+io _password (c:PrimeConn, password:bytes, step, kind, p, n, until, err:bytes) # @effects(read,write,alloc,io,state)
+  if kind == 3
+    return (_drop c err "this server wants the password in clear text, which prime never sends; it needs SCRAM-SHA-256")
+  end
+  if kind == 5
+    return (_drop c err "this server wants an MD5 password, which is not safe; prime needs SCRAM-SHA-256")
+  end
+  if kind < 10 || kind > 12
+    return (_drop c err "this server's login method is not supported yet")
+  end
+  if kind != step + 10
+    return (_drop c err "malformed login reply; connection closed")
+  end
+  sent = 1
+  if kind == 10
+    if (bytes_len password) == 0
+      return (_drop c err "this server asks for a password, and none was given")
+    end
+    if (_offers_scram p n) == 0
+      return (_drop c err "this server does not offer SCRAM-SHA-256, the only password login prime supports")
+    end
+    if (_random c.chunk 18) == 0
+      return (_drop c err "no source of random numbers here, so prime cannot log in with a password safely")
+    end
+    if c.scram == 0
+      c.scram = prime_scram_new
+    end
+    prime_scram_first c.scram c.chunk 18
+    sent = _say_scram c c.scram 1 until
+  else
+    why = 0
+    if kind == 11
+      why = prime_scram_answer c.scram password p n
+    else
+      why = prime_scram_check c.scram p n
+    end
+    if why != 0
+      return (_drop c err why)
+    end
+    if kind == 11
+      sent = _say_scram c c.scram 0 until
+    end
+  end
+  if sent != 1
+    return (_drop c err "connection lost during login")
+  end
+  return step + 1
+
 # Open and log in. Returns 1, or 0 with the reason in err.
-io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err:bytes) # @effects(read,write,alloc,io,state)
+io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, password:bytes, limit, err:bytes) # @effects(read,write,alloc,io,state)
   if (_has_nul host) || (_has_nul user) || (_has_nul dbname)
     return (prime_say err "host, user and database names cannot contain a zero byte")
   end
@@ -519,6 +693,13 @@ io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err
   end
   if (bytes_len user) > 1024 || (bytes_len dbname) > 1024
     return (prime_say err "user or database name is too long")
+  end
+  if limit < 0 || limit > (_MAX_LIMIT_MS)
+    return (prime_say err "limit_ms must be from 0 to 2147483647")
+  end
+  unusable = prime_scram_refuses password
+  if unusable != 0
+    return (prime_say err unusable)
   end
   fd = _descriptor host
   ip = 0
@@ -542,6 +723,7 @@ io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err
   if fd >= 0
     c.given = 1
     c.fd = fd
+    limit = 0
   else
     fd = tcp_connect ip port
     if fd < 0
@@ -554,6 +736,7 @@ io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err
       return (_drop c err "could not set up the connection")
     end
   end
+  c.limit = limit
   c.pos = 0
   if c.chunk == 0
     c.chunk = buf_alloc 16384
@@ -568,14 +751,27 @@ io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err
   _setting o "database" dbname
   utf = sq.lit "UTF8"
   _setting o "client_encoding" utf
+  # With no limit say nothing, so one set on the role or database still counts,
+  # and so do connection poolers that refuse settings they don't know.
+  if limit > 0
+    ms:bytes = c.word
+    bytes_clear ms
+    bytes_push_i64 ms limit
+    _setting o "statement_timeout" ms
+  end
   bytes_push_u8 o 0
   _patch o 0 (bytes_len o)
-  if (_send c o) == 0
+  until = 0
+  if c.given == 0
+    until = _until (_LOGIN_MS)
+  end
+  if (_send c o until) != 1
     return (_drop c err "connection lost during login")
   end
   welcomed = 0
+  step = 0
   while 1
-    n = _next c err (_LOGIN_MS) "the server closed the connection during login"
+    n = _next c err until "the server closed the connection during login" "the server did not answer in time; connection closed"
     if n == 0
       return 0
     end
@@ -589,13 +785,17 @@ io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err
         return (_drop c err "malformed login reply; connection closed")
       end
       kind = _rd32 body
-      if kind == 3 || kind == 5 || kind == 10
-        return (_drop c err "this server asks for a password, which prime does not support yet")
+      if kind == 0
+        if step != 0 && step != 3
+          return (_drop c err "the server accepted the login without proving that it knows the password; connection closed")
+        end
+        welcomed = 1
+      else
+        step = _password c password step kind (body + 4) (size - 4) until err
+        if step == 0
+          return 0
+        end
       end
-      if kind != 0
-        return (_drop c err "this server's login method is not supported yet")
-      end
-      welcomed = 1
     elif tag == 'E'
       ok_msg = _server_error body size err
       if ok_msg == 0
@@ -627,9 +827,10 @@ io _quiet (c:PrimeConn) # @effects(read,write,alloc,io)
     return 0
   end
   b:bytes = c.inb
+  enough = _until (_MOMENT_MS)
   while 1
     n = _message b c.pos
-    if n < 0
+    if n < 0 || (_past enough)
       return 0
     end
     if n > 0
@@ -639,7 +840,7 @@ io _quiet (c:PrimeConn) # @effects(read,write,alloc,io)
       end
       c.pos += n
     else
-      got = _fill c 0
+      got = _fill c 1
       if got == 0
         return 0
       end
@@ -703,6 +904,38 @@ io prime_conn_run (c:PrimeConn, lease, sql:bytes, ps:vec, err:bytes) # @effects(
   if (_write_query o sql ps err) == 0
     return 0
   end
+  ticket = _ask c lease err
+  if ticket == 0
+    return 0
+  end
+  return (_collect c ticket c.until err)
+
+# Run SQL for its effect only. Rows are read and dropped. alone is 0 for a script,
+# which may hold several statements, and 1 for a single statement, which Postgres
+# then insists on. Returns 1, or 0 with the reason in err.
+io prime_conn_script (c:PrimeConn, lease, sql:bytes, alone, err:bytes) # @effects(read,write,alloc,io,state)
+  if (prime_conn_holds c lease) == 0
+    return (prime_say err "this connection is no longer held by this caller")
+  end
+  o:bytes = c.outb
+  if alone == 1
+    if (_write_query o sql c.none err) == 0
+      return 0
+    end
+  else
+    if (_write_script o sql err) == 0
+      return 0
+    end
+  end
+  ticket = _ask c lease err
+  if ticket == 0
+    return 0
+  end
+  return (_drain c ticket c.until err)
+
+# Send what is in outb as this lease's query, if the pool allows it. Returns its
+# ticket, or 0 with the reason in err.
+io _ask (c:PrimeConn, lease, err:bytes) # @effects(read,write,alloc,io,state)
   if (_quiet c) == 0
     return (_drop c err "the server closed the connection; nothing was sent")
   end
@@ -712,10 +945,23 @@ io prime_conn_run (c:PrimeConn, lease, sql:bytes, ps:vec, err:bytes) # @effects(
     return (prime_say err "this connection cannot take a query now")
   end
   c.asks = ask
-  if (_send c o) == 0
+  # One moment for all of it: sending, waiting and reading the answer.
+  until = 0
+  if c.limit > 0
+    until = _until (c.limit + (_GRACE_MS))
+  end
+  c.until = until
+  sent = _send c c.outb until
+  if sent == -1
+    return (_drop c err (_LATE))
+  end
+  if sent == 0
     return (_drop c err "connection lost while sending; the statement may or may not have run")
   end
-  return (_collect c ticket err)
+  return ticket
+
+io _LATE () # @effects(read)
+  return "the time limit passed without an answer; connection closed; the change may or may not have been made"
 
 # Run a bare word such as commit. Returns 1 or 0.
 io prime_conn_word (c:PrimeConn, lease, word, err:bytes) # @effects(read,write,alloc,io,state)
@@ -724,7 +970,7 @@ io prime_conn_word (c:PrimeConn, lease, word, err:bytes) # @effects(read,write,a
   bytes_push w word (prime_cstr_len word)
   return (prime_conn_run c lease w c.none err) != 0
 
-io _collect (c:PrimeConn, ticket, err:bytes) # @effects(read,write,alloc,io,state)
+io _collect (c:PrimeConn, ticket, until, err:bytes) # @effects(read,write,alloc,io,state)
   b:bytes = c.inb
   tagb:bytes = c.tag
   bytes_clear tagb
@@ -738,12 +984,14 @@ io _collect (c:PrimeConn, ticket, err:bytes) # @effects(read,write,alloc,io,stat
   failed = 0
   finished = 0
   while 1
-    # A failed statement's own error outranks the disconnect that follows it.
+    late = _LATE
+    # A failed statement's own error outranks what goes wrong after it.
     lost = "connection lost before the answer arrived; the statement may or may not have run"
     if failed == 1
       lost = 0
+      late = 0
     end
-    n = _next c err (0 - 1) lost
+    n = _next c err until lost late
     if n == 0
       return 0
     end
@@ -815,13 +1063,89 @@ io _collect (c:PrimeConn, ticket, err:bytes) # @effects(read,write,alloc,io,stat
         return 0
       end
       if nulls == 1
-        return (prime_say err "the statement ran, but its result contains NULL, which prime does not support yet")
+        return (prime_say err "the statement ran, but its result contains NULL, which only a maybe column may have")
       end
       r = prime_res_new rows width (_changed tagb) cells text
       if r == 0
         return (prime_say err "out of memory for the result")
       end
       return r
+    elif tag == 'G' || tag == 'H' || tag == 'W'
+      return (_drop c err "COPY is not supported; connection closed")
+    elif tag != 'N' && tag != 'S' && tag != 'A'
+      return (_drop c err "unexpected message from the server; connection closed")
+    end
+  end
+  return 0
+
+# Read the answer to a script: any number of results, whose rows are dropped,
+# or an error, after which Postgres skips the rest.
+io _drain (c:PrimeConn, ticket, until, err:bytes) # @effects(read,write,alloc,io,state)
+  b:bytes = c.inb
+  tagb:bytes = c.tag
+  bytes_clear tagb
+  finished = 0
+  failed = 0
+  # Rows, or a description of them, since the last statement finished.
+  open = 0
+  while 1
+    late = _LATE
+    lost = "connection lost before the answer arrived; the statement may or may not have run"
+    if failed == 1
+      lost = 0
+      late = 0
+    end
+    n = _next c err until lost late
+    if n == 0
+      return 0
+    end
+    p = (bytes_ptr b) + c.pos
+    tag = ptr_read_u8 p 0
+    body = p + 5
+    size = n - 5
+    c.pos += n
+    if tag == 'T' || tag == 'D' || tag == 'C' || tag == 'I'
+      if failed == 1
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+    end
+    if tag == 'T' || tag == 'D'
+      open = 1
+    elif tag == 'C'
+      if size < 1 || (mem_find_u8 body size 0) != size - 1
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      finished = 1
+      open = 0
+    elif tag == 'I'
+      if size != 0 || open == 1
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      finished = 1
+    elif tag == '1' || tag == '2'
+      if size != 0
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+    elif tag == 'E'
+      if failed == 1
+        return (_drop c err "two errors for one statement; connection closed")
+      end
+      if (_server_error body size err) == 0
+        return (_drop c err "malformed error from the server; connection closed")
+      end
+      failed = 1
+    elif tag == 'Z'
+      if size != 1 || (failed == 0 && (finished == 0 || open == 1))
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      state_now = ptr_read_u8 body 0
+      if state_now != 'I' && state_now != 'T' && state_now != 'E'
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      if (POOL_DONE c.slot ticket (state_now != 'I')) == 0
+        return (_drop c err "an answer arrived for a different query; connection closed")
+      end
+      return failed == 0
     elif tag == 'G' || tag == 'H' || tag == 'W'
       return (_drop c err "COPY is not supported; connection closed")
     elif tag != 'N' && tag != 'S' && tag != 'A'
@@ -947,6 +1271,32 @@ test queries_carry_values_apart_from_sql
   sq.param_text ps (sq.lit "x'")
   assert_eq (_write_query o (sq.lit "q $1") ps err) 1
   want:bytes = _hexbuf "500000000c00712024310000004200000018000000000002000000022d370000000278270000450000000900000000005300000004"
+  assert_eq (bytes_len o) (bytes_len want)
+  assert (mem_eq (bytes_ptr o) (bytes_ptr want) (bytes_len want))
+end
+
+test scripts_are_one_message
+  o = bytes_new 64
+  err = bytes_new 64
+  assert_eq (_write_script o (sq.lit "a; b") err) 1
+  want:bytes = _hexbuf "5100000009613b206200"
+  assert_eq (bytes_len o) (bytes_len want)
+  assert (mem_eq (bytes_ptr o) (bytes_ptr want) (bytes_len want))
+  nul:bytes = sq.lit "a"
+  bytes_push_u8 nul 0
+  assert_eq (_write_script o nul err) 0
+  assert (bytes_len err > 0)
+  assert_eq (_write_script o 0 err) 0
+end
+
+test a_null_has_a_length_of_minus_one
+  o = bytes_new 64
+  err = bytes_new 64
+  ps = vec_new 4
+  sq.param_null ps
+  sq.param_text ps (sq.lit "")
+  assert_eq (_write_query o (sq.lit "q $1") ps err) 1
+  want:bytes = _hexbuf "500000000c00712024310000004200000014000000000002ffffffff000000000000450000000900000000005300000004"
   assert_eq (bytes_len o) (bytes_len want)
   assert (mem_eq (bytes_ptr o) (bytes_ptr want) (bytes_len want))
 end

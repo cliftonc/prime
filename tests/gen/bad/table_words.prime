@@ -1,4 +1,4 @@
-# expect 2: expected: table <name>, or: table <name> as <Struct>
+# expect 2: expected: table <name>, then if needed: as <Struct>, then: was <old name>
 table things Thing
   key int primary
   a int
