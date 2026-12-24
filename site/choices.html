@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Choices | prime</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Why prime does not copy Drizzle, why it is not SQL-first, and how it compares with UltraSQL.">
+<meta name="description" content="The choices behind prime: rows as structs, named filters, generated code and checked rules.">
 <meta name="theme-color" content="#050907">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
@@ -24,35 +24,51 @@
 
 <div class="frame shell">
 <nav class="side" aria-label="Pages"><ul><li><a href="index.html">Start</a></li><li><a href="how-it-works.html">How it works</a></li><li><a href="choices.html" aria-current="page">Choices</a></li><li><a href="reference.html">Reference</a></li><li><a href="proof.html">Proof</a></li><li><a href="example.html">Example and limits</a></li></ul></nav>
-<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#why-it-isn-t-a-copy-of-drizzle">Why it isn’t a copy of Drizzle</a></li><li><a href="#why-it-isn-t-sql-first">Why it isn’t SQL-first</a></li><li><a href="#how-it-compares-with-ultrasql">How it compares with UltraSQL</a></li><li><a href="#why-the-code-is-generated">Why the code is generated</a></li><li><a href="#why-you-copy-the-library-in">Why you copy the library in</a></li><li><a href="#why-every-connection-has-its-own-rules">Why every connection has its own rules</a></li></ul></nav>
+<nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#rows-are-structs">Rows are structs</a></li><li><a href="#filters-read-like-the-question">Filters read like the question</a></li><li><a href="#postgres-still-does-the-work">Postgres still does the work</a></li><li><a href="#one-declaration-and-the-rest-is-generated">One declaration, and the rest is generated</a></li><li><a href="#the-rules-are-checked-and-they-run">The rules are checked, and they run</a></li><li><a href="#it-is-ultra-all-the-way-down">It is Ultra all the way down</a></li><li><a href="#you-keep-the-source">You keep the source</a></li><li><a href="#how-it-compares-with-ultrasql">How it compares with UltraSQL</a></li></ul></nav>
 <main id="content" tabindex="-1">
-<section><p class="label">Choices</p><h1>Why it looks like this</h1><p class="lead">prime began as a plan to copy Drizzle. Most of what makes Drizzle pleasant turned out to depend on TypeScript, so the design went another way.</p></section>
-<section class="flow" aria-labelledby="why-it-isn-t-a-copy-of-drizzle"><h2 id="why-it-isn-t-a-copy-of-drizzle">Why it isn’t a copy of Drizzle</h2>
-<p><a href="https://orm.drizzle.team">Drizzle</a> describes tables as TypeScript objects and lets the compiler work out the type of every query from them. You chain methods and the editor knows what comes back.</p>
-<p>UltraLang has neither type inference of that kind nor method chaining. A port would have kept the look of Drizzle and lost the checking behind it. We kept the idea of declaring tables once and having everything follow from the declaration.</p>
+<section><p class="label">Choices</p><h1>Why it looks like this</h1><p class="lead">Working with your database should feel like writing Ultra. You handle structs and named filters, Postgres does the heavy work, and UltraLang checks the rules in between.</p></section>
+<section class="flow" aria-labelledby="rows-are-structs"><h2 id="rows-are-structs">Rows are structs</h2>
+<p>You load an issue, change its status and save it. The row is an ordinary Ultra struct the whole time, so there is no query builder to learn for everyday work and no result object to unpack.</p>
+<figure class="code" data-copy data-from="tests/docs/parts.ultra~"><figcaption><span>Save two rows together, or neither</span></figcaption><pre tabindex="0"><code>both_saved = (issues.save t first) &amp;&amp; (issues.save t second)
+<span class="k">if</span> both_saved
+  p.commit t
+<span class="k">else</span>
+  p.rollback t
+<span class="k">end</span></code></pre></figure>
+<p>There is no hidden tracking either. Changing a struct changes nothing in Postgres until you call <code>save</code>.</p>
 </section>
-<section class="flow" aria-labelledby="why-it-isn-t-sql-first"><h2 id="why-it-isn-t-sql-first">Why it isn’t SQL-first</h2>
-<p><a href="https://www.hugsql.org">HugSQL</a> for Clojure, <a href="https://sqlc.dev">sqlc</a> for Go and <a href="https://github.com/giacomocavalieri/squirrel">Squirrel</a> for Gleam share a good idea: write the SQL yourself in a file and call it as a function. We considered building prime that way.</p>
-<p>We turned it down because the goal was to work with the database in Ultra’s own terms. Loading an issue, changing its status and saving it should read like any other Ultra code. The cost is real. If your work is mostly reports with joins and grouping, a SQL-first tool suits you better, and prime can’t do those queries at all.</p>
+<section class="flow" aria-labelledby="filters-read-like-the-question"><h2 id="filters-read-like-the-question">Filters read like the question</h2>
+<p>Each column gets filters named after it. A filter is a value, so you can keep it in a variable, pass it to a function, or join it to others with <code>p.both</code> and <code>p.either</code>.</p>
+<figure class="code" data-copy data-from="tests/docs/parts.ultra~"><figcaption><span>Open issues with a priority over 2</span></figcaption><pre tabindex="0"><code>want = p.both (issues.status_is <span class="n">1</span>) (issues.priority_over <span class="n">2</span>)</code></pre></figure>
+</section>
+<section class="flow" aria-labelledby="postgres-still-does-the-work"><h2 id="postgres-still-does-the-work">Postgres still does the work</h2>
+<p>prime turns that filter into SQL. Filtering, sorting, paging and transactions all happen in Postgres, and only the rows you asked for come back.</p>
+<figure class="code" data-output="render"><figcaption><span>The SQL condition it writes</span></figcaption><pre tabindex="0"><code>("status" = $1 and "priority" &gt; $2)</code></pre></figure>
+<p>The numbers travel separately from the SQL. A filter has no way to write a value into the query text, so a title full of quotes is only ever a title.</p>
+<p>prime covers one table at a time. It can’t join tables or group rows yet, so it doesn’t suit work that is mostly reports.</p>
+</section>
+<section class="flow" aria-labelledby="one-declaration-and-the-rest-is-generated"><h2 id="one-declaration-and-the-rest-is-generated">One declaration, and the rest is generated</h2>
+<p>You describe your tables once. <code>primegen</code> writes a struct, functions and filters for each one, plus the SQL that creates them. The result is plain Ultra source that you can open and read.</p>
+<p>Generated names let the compiler catch mistakes. If you type <code>issues.statsu_is</code>, the build stops there instead of failing when the query runs. When your program connects, prime also compares your declaration with the real tables and refuses to start if they differ.</p>
+<p>Column names are where the help stops. A key is a plain number to UltraLang, so if you pass a project’s key where an issue’s key belongs, nothing will object until you see the wrong row.</p>
+</section>
+<section class="flow" aria-labelledby="the-rules-are-checked-and-they-run"><h2 id="the-rules-are-checked-and-they-run">The rules are checked, and they run</h2>
+<p>UltraLang can explore every state a set of rules can reach. prime uses that for the part of a database library that is hardest to test: connections shared by several callers. A query can’t go out before login, and a connection can’t go back to the pool with a transaction open.</p>
+<p>The rules that were checked are compiled into your program, and each query has to pass them before it is sent. <a href="proof.html">Proof</a> shows the results and lists what is tested or assumed instead.</p>
+<p>Every connection has its own copy of the rules, so <code>pool.ultra</code> is long and repetitive. In return the checker can take each connection separately, and 600 states cover all eight.</p>
+</section>
+<section class="flow" aria-labelledby="it-is-ultra-all-the-way-down"><h2 id="it-is-ultra-all-the-way-down">It is Ultra all the way down</h2>
+<p>prime speaks to Postgres directly, with no C client library underneath. Your app builds to one native program. The same source also compiles to WebAssembly, which is how the <a href="tracker/">live demo</a> runs in your browser.</p>
+</section>
+<section class="flow" aria-labelledby="you-keep-the-source"><h2 id="you-keep-the-source">You keep the source</h2>
+<p>UltraLang has no package registry and no equivalent of npm. Libraries are folders of source under <code>lib</code>. Copying prime into <code>lib/prime</code> fixes the version you use, keeps it in your own history and lets you read it when something looks odd.</p>
+<p>You also have to update it yourself, by copying the folder again.</p>
 </section>
 <section class="flow" aria-labelledby="how-it-compares-with-ultrasql"><h2 id="how-it-compares-with-ultrasql">How it compares with UltraSQL</h2>
 <p><a href="https://ultra.leostera.dev/examples/ultrasql/">UltraSQL</a> is one of the UltraLang project’s own examples, and the two are easy to confuse. UltraSQL is a database engine that runs inside your program. prime is a client for a Postgres server that runs beside it.</p>
 <p>You talk to UltraSQL by sending SQL text. It can join tables and group rows, which prime can’t. It has no parameters, though: it rejected <code>$1</code> when we tried it, so values have to be written into the SQL. prime writes the SQL for you and always sends values separately.</p>
 <p>Both have a checked model of transactions, with different jobs. UltraSQL's has 22 states and runs alongside the engine. We changed its begin rule to refuse every time, and transactions still began, rolled back and committed, because ordinary code in the engine does the protecting. The model describes the engine, which suits an example meant for reading. prime’s rules decide whether a query is sent at all, because they guard connections that several callers share.</p>
 <p>Pick UltraSQL for a small database with no server to run. Pick prime when the data already lives in Postgres, or when other programs need it too. We compared them at commit <code>19559b0f</code>.</p>
-</section>
-<section class="flow" aria-labelledby="why-the-code-is-generated"><h2 id="why-the-code-is-generated">Why the code is generated</h2>
-<p>UltraLang has no macros, so a library can’t create a function called <code>status_is</code> while your program compiles. Something has to write it down first, and <code>primegen</code> is that something.</p>
-<p>The alternative was one general function that takes a column name as text. A misspelled column would then fail only when the query ran. With generated names, <code>issues.statsu_is</code> doesn’t exist and the build stops there.</p>
-<p>Column names are where the help stops. A key is a plain number to UltraLang, so if you pass a project’s key where an issue’s key belongs, nothing will object until you see the wrong row.</p>
-</section>
-<section class="flow" aria-labelledby="why-you-copy-the-library-in"><h2 id="why-you-copy-the-library-in">Why you copy the library in</h2>
-<p>UltraLang has no package registry and no equivalent of npm. Libraries are folders of source under <code>lib</code>. Copying prime into <code>lib/prime</code> fixes the version you use, keeps it in your own history and lets you read it when something looks odd.</p>
-<p>You also have to update it yourself, by copying the folder again.</p>
-</section>
-<section class="flow" aria-labelledby="why-every-connection-has-its-own-rules"><h2 id="why-every-connection-has-its-own-rules">Why every connection has its own rules</h2>
-<p>The first draft kept all the connections in one table, with one set of transitions for the lot. Each added connection multiplied the number of combinations, and the checker gave up before it had seen them all.</p>
-<p>Now a script writes out the same rules eight times, once per connection. <code>pool.ultra</code> is long and repetitive as a result. No rule involves two connections at once, so the checker can take each one separately, and 600 states cover all eight.</p>
 </section>
 <div class="next"><a href="how-it-works.html">Back: How it works</a><a href="reference.html">Next: Reference</a></div>
 </main>

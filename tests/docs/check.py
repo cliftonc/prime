@@ -66,6 +66,12 @@ for page in sorted((root / "site").glob("*.html")):
             bad.append(what)
             print("FAIL no source given for", what)
 
+# setup.txt gives the same commands that start.sh runs, and names a real script.
+setup = (root / "site/setup.txt").read_text()
+steps = re.search(r"^# \[copy\n(.*?)^# copy\]", (root / "tests/docs/start.sh").read_text(), re.S | re.M)[1]
+same("setup.txt: commands from start.sh", True, all(f"       {l}\n" in setup for l in steps.splitlines()))
+same("setup.txt: scripts exist", True, all((root / f).is_file() for f in re.findall(r'\$PRIME/(scripts/[\w.-]+)', setup)))
+
 # The demo: break the same rules again and expect the same words from the checker.
 script = (root / "site/assets/site.js").read_text()
 recorded = json.loads(re.search(r"/\* RECORDED \*/ (\{.*?\n\})", script, re.S)[1])

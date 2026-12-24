@@ -23,25 +23,11 @@ Open an [issue](https://github.com/cliftonc/prime/issues/new) with a title start
 
 You need macOS on Apple silicon, Postgres 18's command-line tools, Python 3, Node 22 or later, Google Chrome, and the [GitHub CLI](https://cli.github.com) signed in.
 
-prime needs a newer UltraLang than its current release. This fetches the project's own CI build. GitHub deletes these builds after a while, so a later one may be needed.
-
-```sh
-commit=19559b0f96921229f348d043393ee83daedf3597
-dest=$HOME/.local/share/ultralang/latest
-work=$(mktemp -d)
-
-gh run download 51456070010 -R leostera/ultralang -n pure-ultra-macos-arm64-$commit -D "$work/build"
-git clone -q https://github.com/leostera/ultralang "$work/src"
-mkdir -p "$dest/bin"
-cp "$work/build/proof/current-s3/native-cli/ultra-S3" "$dest/bin/ultra"
-chmod +x "$dest/bin/ultra"
-git -C "$work/src" archive $commit lib | tar -x -C "$dest"
-```
-
-Then check that everything passes before you change anything:
+prime needs a newer UltraLang than its current release. `get-ultra.sh` downloads the right build and `verify.sh` checks that everything passes before you change anything:
 
 ```sh
 git clone https://github.com/cliftonc/prime.git && cd prime
+scripts/get-ultra.sh
 scripts/verify.sh
 ```
 

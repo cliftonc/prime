@@ -38,7 +38,7 @@ You need Postgres 18's command-line tools, Python 3, Node 22 or later, and Googl
 
 ## Toolchain
 
-prime needs a newer UltraLang than the current release, v0.83.0, which is also what the official installer gives you. It was built with the project's own CI build of `main` at `19559b0f`. The scripts look for it at `~/.local/share/ultralang/latest`, or wherever `ULTRA` points.
+prime needs a newer UltraLang than the current release, v0.83.0, which is also what the official installer gives you. It was built with the project's own CI build of `main` at `19559b0f`. `scripts/get-ultra.sh` installs that build. The scripts look for it at `~/.local/share/ultralang/latest`, or wherever `ULTRA` points.
 
 ## Limits
 

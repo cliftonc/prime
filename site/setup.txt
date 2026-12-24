@@ -1,0 +1,60 @@
+Set up prime
+============
+
+Instructions for a coding agent, and short enough to follow by hand. prime is a
+Postgres library for UltraLang: https://prime.infinitesoftwarefactory.com
+
+Work in the user's project folder. Ask before installing software, changing a
+shell profile, or replacing a file that already exists.
+
+1. Check what is there
+
+   - A Mac with an Apple chip. Nothing else is supported, so stop if it isn't.
+   - git, and the GitHub CLI signed in (gh auth status). If it isn't signed in,
+     ask the user to run gh auth login.
+   - Postgres on this computer, with psql and createdb. prime was tested with
+     Postgres 18. It must accept a login without a password on 127.0.0.1:
+       psql -w -h 127.0.0.1 -d postgres -c 'select 1'
+     prime can't send a password. If this fails, tell the user. Don't change how
+     their server checks logins.
+
+2. Get prime
+
+       PRIME="$HOME/.local/share/prime"
+       git clone https://github.com/cliftonc/prime "$PRIME"
+
+   If that folder already exists, use it as it is.
+
+3. Get UltraLang
+
+   prime needs a newer build than the current release, so don't use UltraLang's
+   own installer. This downloads the tested build and checks it:
+
+       "$PRIME/scripts/get-ultra.sh"
+       export PATH="$HOME/.local/share/ultralang/latest/bin:$PATH"
+       export ULTRA_LIB_PATH="$HOME/.local/share/ultralang/latest/lib"
+
+   Offer to add the two export lines to the user's shell profile. If the script
+   stops, show the user its message. Don't substitute another version.
+
+4. Add prime to the project
+
+       mkdir -p lib schema
+       cp -R "$PRIME/lib/prime" lib/prime
+       ultra build "$PRIME/tools/primegen" -o primegen
+
+   If lib/prime or primegen already exists, ask before replacing it.
+
+5. Check it
+
+       ultra check lib/prime
+
+   The output must include exhaustive:true. Show it to the user.
+
+6. Hand back
+
+   Say what you installed and where. The next step is declaring tables:
+   https://prime.infinitesoftwarefactory.com/#declare-your-tables
+   Offer to write schema/tables.prime with the user, based on what they want to
+   store. Before they rely on prime, point them to its limits:
+   https://prime.infinitesoftwarefactory.com/example.html#what-prime-can-t-do

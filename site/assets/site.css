@@ -176,6 +176,7 @@ main > section + section > h2 { border-block-start: 1px solid var(--line); paddi
 .code figcaption { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-block-size: 2.875rem; padding-inline: 1.125rem; border-block-end: 1px solid var(--line); font: 400 0.8125rem/1.4 var(--mono); color: var(--muted); }
 .code pre { overflow-x: auto; padding: 1.125rem; font-size: 0.9063rem; line-height: 1.7; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .code pre:focus-visible { outline-offset: -2px; }
+.code.wrap pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .k { color: var(--green); }
 .s { color: var(--code-string); }
 .c { color: var(--dim); }
