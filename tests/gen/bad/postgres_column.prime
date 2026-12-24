@@ -1,0 +1,4 @@
+# expect 4: Postgres already has a column with this name in every table: "ctid"
+table things
+  key int primary
+  ctid int

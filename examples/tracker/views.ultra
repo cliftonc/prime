@@ -1,0 +1,369 @@
+# The pages. Every function adds HTML to `o`. Text that a person typed goes
+# through html_escape and nothing else, which is safe both between tags and
+# inside a quoted attribute.
+use web/html
+use ./rules
+use ./schema/projects as projects
+use ./schema/issues as issues
+
+const PAGE_SIZE = 50
+const NAME_MOST = 80
+const TITLE_MOST = 200
+
+# What an issue list is showing, carried from page to page. 0 means any.
+struct Showing (status, priority, page)
+
+io showing (status, priority, page) # @effects(write,alloc)
+  s:Showing = alloc Showing
+  s.status = status
+  s.priority = priority
+  s.page = page
+  return s
+
+io _status_name (s) # @effects(read)
+  match s
+    1 => return "Open"
+    2 => return "Doing"
+    3 => return "Done"
+    _ => return "Unknown"
+  end
+  return "Unknown"
+
+io _priority_name (n) # @effects(read)
+  match n
+    1 => return "Low"
+    2 => return "Medium"
+    3 => return "High"
+    4 => return "Urgent"
+    _ => return "Unknown"
+  end
+  return "Unknown"
+
+io _move_name (from, to) # @effects(read)
+  if from == 1 && to == 2
+    return "Start"
+  end
+  if from == 2 && to == 1
+    return "Put back"
+  end
+  if from == 2 && to == 3
+    return "Finish"
+  end
+  if from == 3 && to == 2
+    return "Reopen"
+  end
+  return "Move"
+
+io _number (o:bytes, n) # @effects(read,write,alloc)
+  bytes_push_i64 o n
+  return 0
+
+io _top (o:bytes, title:bytes) # @effects(read,write,alloc)
+  bytes_clear o
+  html_push o "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>"
+  if title != 0
+    html_escape o title
+    html_push o " · "
+  end
+  html_push o "Tracker</title><link rel='icon' href='/assets/icon.svg'><link rel='stylesheet' href='/assets/tracker.css'></head><body><a class='skip' href='#main'>Skip to content</a><header><div class='frame'><a class='mark' href='/'><img src='/assets/icon.svg' alt=''>Tracker</a></div></header><main id='main' class='frame'>"
+  return 0
+
+io _end (o:bytes) # @effects(read,write,alloc)
+  html_push o "</main></body></html>\n"
+  return 0
+
+io _notice (o:bytes, note) # @effects(read,write,alloc)
+  said = 0
+  match note
+    1 => said = "Project added."
+    2 => said = "Issue added."
+    3 => said = "Issue saved."
+    4 => said = "Issue moved."
+    5 => said = "Issue removed."
+    _ => said = 0
+  end
+  if said != 0
+    html_push o "<p class='say' role='status'>"
+    html_push o said
+    html_push o "</p>"
+  end
+  return 0
+
+io _complaint (o:bytes, problem) # @effects(read,write,alloc)
+  if problem != 0
+    html_push o "<p class='say bad' role='alert'>"
+    html_push o problem
+    html_push o "</p>"
+  end
+  return 0
+
+# ?status=..&priority=..&page=.., leaving out whatever is not set.
+io push_query (o:bytes, s:Showing, note) # @effects(read,write,alloc)
+  joint = '?'
+  if s.status > 0
+    bytes_push_u8 o joint
+    html_push o "status="
+    _number o s.status
+    joint = '&'
+  end
+  if s.priority > 0
+    bytes_push_u8 o joint
+    html_push o "priority="
+    _number o s.priority
+    joint = '&'
+  end
+  if s.page > 1
+    bytes_push_u8 o joint
+    html_push o "page="
+    _number o s.page
+    joint = '&'
+  end
+  if note > 0
+    bytes_push_u8 o joint
+    html_push o "note="
+    _number o note
+  end
+  return 0
+
+io push_project_path (o:bytes, k) # @effects(read,write,alloc)
+  html_push o "/projects/"
+  _number o k
+  return 0
+
+io _keep_showing (o:bytes, s:Showing) # @effects(read,write,alloc)
+  _hidden o "status" s.status
+  _hidden o "priority" s.priority
+  _hidden o "page" s.page
+  return 0
+
+io _hidden (o:bytes, name, v) # @effects(read,write,alloc)
+  html_push o "<input type='hidden' name='"
+  html_push o name
+  html_push o "' value='"
+  _number o v
+  html_push o "'>"
+  return 0
+
+# ---- Projects ----
+
+io projects_page (o:bytes, rows:vec, s:Showing, more, note, problem, name:bytes, lines:bytes) # @effects(read,write,alloc)
+  _top o 0
+  html_push o "<h1>Projects</h1>"
+  _notice o note
+  _complaint o problem
+  html_push o "<div class='split'><section aria-label='All projects'>"
+  if vec_len rows == 0
+    html_push o "<p class='none'><strong>No projects yet.</strong>Add one to start tracking issues.</p>"
+  else
+    html_push o "<ul class='rows projects'>"
+    for i 0 (vec_len rows)
+      r:projects.Project = rows[i]
+      html_push o "<li><a href='"
+      push_project_path o r.key
+      html_push o "'>"
+      html_escape o r.name
+      html_push o "</a></li>"
+    end
+    html_push o "</ul>"
+  end
+  _pages o "/" 0 s more
+  html_push o "</section><form class='box' method='post' action='/projects'><h2>Add a project</h2><label>Name<input name='name' required maxlength='80' autocomplete='off' value='"
+  html_escape o name
+  html_push o "'></label><label>First issues<small id='lines'>Optional. One title per line, up to 20.</small><textarea name='issues' rows='4' aria-describedby='lines'>\n"
+  html_escape o lines
+  html_push o "</textarea></label><button class='primary'>Add project</button></form></div>"
+  return (_end o)
+
+io _pages (o:bytes, base, k, s:Showing, more) # @effects(read,write,alloc)
+  if s.page <= 1 && more == 0
+    return 0
+  end
+  html_push o "<nav class='pages' aria-label='Pages'>"
+  if s.page > 1
+    _page_link o base k s (s.page - 1) "Previous"
+  else
+    html_push o "<span></span>"
+  end
+  if more
+    _page_link o base k s (s.page + 1) "Next"
+  end
+  html_push o "</nav>"
+  return 0
+
+io _page_link (o:bytes, base, k, s:Showing, to, word) # @effects(read,write,alloc)
+  html_push o "<a class='button' href='"
+  if k > 0
+    push_project_path o k
+  else
+    html_push o base
+  end
+  push_query o (showing s.status s.priority to) 0
+  html_push o "'>"
+  html_push o word
+  html_push o "</a>"
+  return 0
+
+# ---- One project's issues ----
+
+io _filter_link (o:bytes, k, status, priority, word, here) # @effects(read,write,alloc)
+  html_push o "<li><a href='"
+  push_project_path o k
+  push_query o (showing status priority 1) 0
+  html_push o "'"
+  if here
+    html_push o " aria-current='true'"
+  end
+  html_push o ">"
+  html_push o word
+  html_push o "</a></li>"
+  return 0
+
+io _filters (o:bytes, k, s:Showing) # @effects(read,write,alloc)
+  html_push o "<div class='filters'><nav aria-label='Filter by status'><span>Status</span><ul>"
+  _filter_link o k 0 s.priority "All" (s.status == 0)
+  for a 1 4
+    _filter_link o k a s.priority (_status_name a) (s.status == a)
+  end
+  html_push o "</ul></nav><nav aria-label='Filter by priority'><span>Priority</span><ul>"
+  _filter_link o k s.status 0 "All" (s.priority == 0)
+  for b 1 5
+    _filter_link o k s.status b (_priority_name b) (s.priority == b)
+  end
+  html_push o "</ul></nav></div>"
+  return 0
+
+io _tag (o:bytes, kind, n, word) # @effects(read,write,alloc)
+  html_push o "<span class='tag "
+  html_push o kind
+  _number o n
+  html_push o "'>"
+  html_push o word
+  html_push o "</span>"
+  return 0
+
+io push_issue_path (o:bytes, k) # @effects(read,write,alloc)
+  html_push o "/issues/"
+  _number o k
+  return 0
+
+# A button for each move the rules would accept, and no others.
+io _moves (o:bytes, i:issues.Issue, s:Showing) # @effects(read,write,alloc,state)
+  html_push o "<div class='moves'>"
+  for to 1 4
+    if may_move i.status to
+      html_push o "<form method='post' action='"
+      push_issue_path o i.key
+      html_push o "/move'>"
+      _keep_showing o s
+      _hidden o "from" i.status
+      _hidden o "to" to
+      html_push o "<button>"
+      html_push o (_move_name i.status to)
+      html_push o "<span class='sr'>: "
+      html_escape o i.title
+      html_push o "</span></button></form>"
+    end
+  end
+  html_push o "</div>"
+  return 0
+
+io _priority_choice (o:bytes, chosen) # @effects(read,write,alloc)
+  html_push o "<label>Priority<select name='level'>"
+  for n 1 5
+    html_push o "<option value='"
+    _number o n
+    if n == chosen
+      html_push o "' selected>"
+    else
+      html_push o "'>"
+    end
+    html_push o (_priority_name n)
+    html_push o "</option>"
+  end
+  html_push o "</select></label>"
+  return 0
+
+io issues_page (o:bytes, r:projects.Project, rows:vec, s:Showing, more, note, problem, title:bytes, level) # @effects(read,write,alloc,state)
+  _top o r.name
+  html_push o "<a class='up' href='/'>All projects</a><h1>"
+  html_escape o r.name
+  html_push o "</h1>"
+  _notice o note
+  _complaint o problem
+  html_push o "<div class='split'><section aria-label='Issues'>"
+  _filters o r.key s
+  if vec_len rows == 0
+    if s.status == 0 && s.priority == 0 && s.page <= 1
+      html_push o "<p class='none'><strong>No issues yet.</strong>Add the first one.</p>"
+    else
+      html_push o "<p class='none'><strong>No issues match.</strong><a href='"
+      push_project_path o r.key
+      html_push o "'>Show every issue</a></p>"
+    end
+  else
+    html_push o "<ul class='rows'>"
+    for n 0 (vec_len rows)
+      i:issues.Issue = rows[n]
+      html_push o "<li class='issue'><a href='"
+      push_issue_path o i.key
+      push_query o s 0
+      html_push o "'>"
+      html_escape o i.title
+      html_push o "</a>"
+      _tag o "p" i.priority (_priority_name i.priority)
+      _tag o "s" i.status (_status_name i.status)
+      _moves o i s
+      html_push o "</li>"
+    end
+    html_push o "</ul>"
+  end
+  _pages o "" r.key s more
+  html_push o "</section><form class='box' method='post' action='"
+  push_project_path o r.key
+  html_push o "/issues'><h2>Add an issue</h2>"
+  _keep_showing o s
+  html_push o "<label>Title<input name='title' required maxlength='200' autocomplete='off' value='"
+  html_escape o title
+  html_push o "'></label>"
+  _priority_choice o level
+  html_push o "<button class='primary'>Add issue</button></form></div>"
+  return (_end o)
+
+# ---- One issue ----
+
+io issue_page (o:bytes, i:issues.Issue, s:Showing, problem) # @effects(read,write,alloc,state)
+  _top o i.title
+  html_push o "<a class='up' href='"
+  push_project_path o i.project
+  push_query o s 0
+  html_push o "'>Back to issues</a><h1>Edit issue</h1>"
+  _complaint o problem
+  html_push o "<div class='split'><form class='box' method='post' action='"
+  push_issue_path o i.key
+  html_push o "'>"
+  _keep_showing o s
+  html_push o "<label>Title<input name='title' required maxlength='200' autocomplete='off' value='"
+  html_escape o i.title
+  html_push o "'></label>"
+  _priority_choice o i.priority
+  html_push o "<div><button class='primary'>Save changes</button></div></form><div class='side'><section class='panel'><h2>Status</h2>"
+  _tag o "s" i.status (_status_name i.status)
+  _moves o i s
+  html_push o "</section><section class='panel'><h2>Remove</h2><details><summary>Remove this issue</summary><form method='post' action='"
+  push_issue_path o i.key
+  html_push o "/remove'>"
+  _keep_showing o s
+  html_push o "<p>This can’t be undone.</p><button class='danger'>Remove it</button></form></details></section></div></div>"
+  return (_end o)
+
+# ---- Everything else ----
+
+# A page with nothing on it but what happened and a way on. Both texts are ours.
+io message_page (o:bytes, heading, detail) # @effects(read,write,alloc)
+  _top o 0
+  html_push o "<h1>"
+  html_push o heading
+  html_push o "</h1><p class='sub'>"
+  html_push o detail
+  html_push o "</p><p class='sub'><a href='/'>Go to projects</a></p>"
+  return (_end o)

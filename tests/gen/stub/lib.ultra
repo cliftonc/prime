@@ -1,0 +1,78 @@
+# A stand-in for lib/prime that prints SQL instead of sending it. For names.py.
+struct Res (sql)
+io lit (s) # @effects(read,write,alloc)
+  b = bytes_new 32
+  bytes_push b s (mem_find_u8 s 4096 0)
+  return b
+io log (b:bytes) # @effects(read,write,alloc,io,state)
+  println "{b}"
+  return 0
+io connect (h, po, u, d) # @effects(read,write,alloc,io,state)
+  return 1
+io connect_buf (h, po, u, d) # @effects(read,write,alloc,io,state)
+  return 1
+io ok (db) # @effects(read)
+  return 1
+io check_table (db, t, c) # @effects(read,write,alloc,io,state)
+  a:bytes = lit t
+  b:bytes = lit c
+  println "CHECK {a} {b}"
+  return 1
+io fail (db, m) # @effects(read,write,alloc,io,state)
+  a:bytes = lit m
+  println "FAIL {a}"
+  return 0
+io _pred (c, o, k) # @effects(read,write,alloc)
+  b = bytes_new 32
+  bytes_push b "<"
+  x:bytes = lit c
+  bytes_push b x
+  bytes_push_u8 b ' '
+  bytes_push_i64 b o
+  kb:bytes = lit k
+  bytes_push b kb
+  bytes_push_u8 b '>'
+  return b
+io pred_int (c, o, v) # @effects(read,write,alloc)
+  return (_pred c o "i")
+io pred_bool (c, o, v) # @effects(read,write,alloc)
+  return (_pred c o "b")
+io pred_text (c, o, v) # @effects(read,write,alloc)
+  return (_pred c o "t")
+io order_col (c) # @effects(read,write,alloc)
+  return (_pred c 9 "o")
+io render (o:bytes, ps:vec, e:bytes) # @effects(read,write,alloc)
+  vec_push ps 0
+  bytes_push o e
+  return 0
+io render_order (o:bytes, e:bytes) # @effects(read,write,alloc)
+  bytes_push o e
+  return 0
+io param_int (ps:vec, v) # @effects(read,write,alloc)
+  vec_push ps v
+  return 0
+io param_bool (ps:vec, v) # @effects(read,write,alloc)
+  vec_push ps v
+  return 0
+io param_text (ps:vec, v) # @effects(read,write,alloc)
+  vec_push ps v
+  return 0
+io exec (db, sql:bytes, ps:vec) # @effects(read,write,alloc,io,state)
+  println "SQL {sql} [{vec_len ps}]"
+  return 1
+io row_count (r) # @effects(read)
+  return 1
+io affected (r) # @effects(read)
+  return 1
+io cell_int (r, a, b) # @effects(read)
+  return (b + 100)
+io cell_bool (r, a, b) # @effects(read)
+  return 1
+io cell_text (r, a, b) # @effects(read,write,alloc)
+  return (lit "txt")
+io both (a:bytes, b:bytes) # @effects(read,write,alloc)
+  c = bytes_new 32
+  bytes_push c a
+  bytes_push c "&"
+  bytes_push c b
+  return c

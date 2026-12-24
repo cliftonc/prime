@@ -1,0 +1,4 @@
+# expect 4: this column has no type; use int, bool or text: "name"
+table things
+  key int primary
+  name

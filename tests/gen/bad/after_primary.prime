@@ -1,0 +1,4 @@
+# expect 3: nothing may follow primary; found "references"
+table things
+  key int primary references others
+  name text

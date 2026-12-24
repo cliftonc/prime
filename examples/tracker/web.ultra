@@ -1,0 +1,299 @@
+# HTTP for the tracker: reading a request, deciding whether to trust it, and
+# answering. Nothing here knows about issues or the database.
+use net/server
+use web/http
+use web/html
+use std/parse
+use std/utf8
+
+const BODY_LIMIT = 16384
+
+# One request at a time. Memory is never given back, so every buffer that can
+# be used again is made once, in new_web.
+#   port   the port we really listen on; a request must name it
+#   parts  the path cut at each slash, as offset, length, offset, length...
+struct Web (srv, slot, port, page, wire, hdrs, parts, span, origin)
+
+io new_web (srv, port) # @effects(read,write,alloc)
+  w:Web = alloc Web
+  w.srv = srv
+  w.slot = 0 - 1
+  w.port = port
+  w.page = bytes_new 65536
+  w.wire = bytes_new 65536
+  w.hdrs = bytes_new 1024
+  w.parts = vec_new 16
+  w.span = vec_new 2
+  w.origin = bytes_new 64
+  return w
+
+# ---- Reading ----
+
+# Take the next request. 0 if its head is not acceptable HTTP.
+# For simple GETs net/server skips the header list and leaves the one from the
+# connection's previous request in place, so parse the head again in full.
+io take_request (w:Web, slot) # @effects(read,write,alloc,trap)
+  w.slot = slot
+  raw:bytes = srv_req_buf w.srv slot
+  return (http_parse_req (bytes_ptr raw) (bytes_len raw) (srv_msg w.srv slot)) > 0
+
+# Whole number written in plain digits, or -1. No signs, spaces or leading
+# zeros, and at most 15 digits, so it can never overflow.
+io plain_number (at0, n) # @effects(read)
+  if n < 1 || n > 15
+    return (0 - 1)
+  end
+  if n > 1 && (ptr_read_u8 at0 0) == '0'
+    return (0 - 1)
+  end
+  v = 0
+  for i 0 n
+    c = ptr_read_u8 at0 i
+    if c < '0' || c > '9'
+      return (0 - 1)
+    end
+    v = v * 10 + (c - '0')
+  end
+  return v
+
+io cut_path (w:Web) # @effects(read,write,alloc)
+  parts:vec = w.parts
+  vec_clear parts
+  path = srv_path w.srv w.slot
+  n = srv_path_len w.srv w.slot
+  from = 1
+  for i 1 (n + 1)
+    stop = i == n
+    if stop == 0
+      stop = (ptr_read_u8 path i) == '/'
+    end
+    if stop
+      # A request path may be long; no page here has more than three parts.
+      if vec_len parts < 10
+        vec_push parts from
+        vec_push parts (i - from)
+      end
+      from = i + 1
+    end
+  end
+  return 0
+
+io part_count (w:Web) # @effects(read)
+  parts:vec = w.parts
+  return (vec_len parts) >> 1
+
+io part_is (w:Web, i, word) # @effects(read)
+  parts:vec = w.parts
+  if i * 2 >= vec_len parts
+    return 0
+  end
+  n = parts[i * 2 + 1]
+  if n != html_cstr_len word
+    return 0
+  end
+  return (mem_eq ((srv_path w.srv w.slot) + parts[i * 2]) word n)
+
+io part_number (w:Web, i) # @effects(read)
+  parts:vec = w.parts
+  if i * 2 >= vec_len parts
+    return (0 - 1)
+  end
+  return (plain_number ((srv_path w.srv w.slot) + parts[i * 2]) parts[i * 2 + 1])
+
+# A field from the posted form, or from the query string.
+io form_field (w:Web, name, out:bytes) # @effects(read,write,alloc)
+  return (url_query_get (srv_body w.srv w.slot) (srv_body_len w.srv w.slot) name (html_cstr_len name) out)
+
+io query_field (w:Web, name, out:bytes) # @effects(read,write,alloc)
+  return (url_query_get (srv_query w.srv w.slot) (srv_query_len w.srv w.slot) name (html_cstr_len name) out)
+
+# A number between lo and hi. `missing` if the field is absent or empty, -1 if
+# it is anything else.
+io _bounded (found, b:bytes, lo, hi, missing) # @effects(read)
+  if found == 0 || bytes_len b == 0
+    return missing
+  end
+  v = plain_number (bytes_ptr b) (bytes_len b)
+  if v < lo || v > hi
+    return (0 - 1)
+  end
+  return v
+
+io form_number (w:Web, name, lo, hi, missing) # @effects(read,write,alloc)
+  b = bytes_new 16
+  found = form_field w name b
+  return (_bounded found b lo hi missing)
+
+io query_number (w:Web, name, lo, hi, missing) # @effects(read,write,alloc)
+  b = bytes_new 16
+  found = query_field w name b
+  return (_bounded found b lo hi missing)
+
+# One line of text a person typed: `n` bytes at `from`, copied to `out` without
+# the spaces around it. 0 if it will do, 1 empty, 2 longer than `most`
+# characters, 3 not readable text, and then `out` is empty.
+io clean_line (from, n, most, out:bytes) # @effects(read,write,alloc)
+  bytes_clear out
+  a = 0
+  while a < n && (ptr_read_u8 from a) <= ' '
+    a += 1
+  end
+  z = n
+  while z > a && (ptr_read_u8 from (z - 1)) <= ' '
+    z -= 1
+  end
+  if a == z
+    return 1
+  end
+  bytes_push out (from + a) (z - a)
+  for i a z
+    c = ptr_read_u8 from i
+    if c < ' ' || c == 127
+      bytes_clear out
+      return 3
+    end
+  end
+  if (utf8_is_valid out) == 0
+    bytes_clear out
+    return 3
+  end
+  if (utf8_char_count out) > most
+    return 2
+  end
+  return 0
+
+# ---- Trust ----
+
+io _header (w:Web, name) # @effects(read,write,alloc)
+  raw:bytes = srv_req_buf w.srv w.slot
+  return (http_header_get (srv_msg w.srv w.slot) (bytes_ptr raw) name (html_cstr_len name) w.span)
+
+io _header_is (w:Web, b:bytes) # @effects(read)
+  raw:bytes = srv_req_buf w.srv w.slot
+  span:vec = w.span
+  if span[1] != bytes_len b
+    return 0
+  end
+  return (mem_eq ((bytes_ptr raw) + span[0]) (bytes_ptr b) (bytes_len b))
+
+io _address (w:Web, scheme, name) # @effects(read,write,alloc)
+  b:bytes = w.origin
+  bytes_clear b
+  html_push b scheme
+  html_push b name
+  bytes_push_u8 b ':'
+  bytes_push_i64 b w.port
+  return b
+
+# The Host header must name this server. A page on another site can point its
+# own domain at 127.0.0.1, but the browser still sends that domain here.
+io host_is_ours (w:Web) # @effects(read,write,alloc)
+  if (_header w "host") == 0
+    return 0
+  end
+  if _header_is w (_address w "" "127.0.0.1")
+    return 1
+  end
+  return (_header_is w (_address w "" "localhost"))
+
+# A change must come from one of our own pages. Browsers say where a POST came
+# from; if this one says nothing, refuse it.
+io from_our_page (w:Web) # @effects(read,write,alloc)
+  said = 0
+  if _header w "sec-fetch-site"
+    raw:bytes = srv_req_buf w.srv w.slot
+    span:vec = w.span
+    if (str_eq ((bytes_ptr raw) + span[0]) span[1] "same-origin") == 0
+      return 0
+    end
+    said = 1
+  end
+  if _header w "origin"
+    # The origin has to match the host this same request was sent to.
+    local = "127.0.0.1"
+    _header w "host"
+    if (_header_is w (_address w "" local)) == 0
+      local = "localhost"
+    end
+    _header w "origin"
+    if (_header_is w (_address w "http://" local)) == 0
+      return 0
+    end
+    said = 1
+  end
+  return said
+
+# 0 if the body can be read, else the status to answer with.
+io body_problem (w:Web) # @effects(read)
+  m:HttpMsg = srv_msg w.srv w.slot
+  if m.is_chunked
+    return 411
+  end
+  if m.body_len > BODY_LIMIT
+    return 413
+  end
+  return 0
+
+# ---- Answering ----
+
+io _reason (status) # @effects(read)
+  match status
+    200 => return "OK"
+    303 => return "See Other"
+    400 => return "Bad Request"
+    403 => return "Forbidden"
+    404 => return "Not Found"
+    405 => return "Method Not Allowed"
+    409 => return "Conflict"
+    411 => return "Length Required"
+    413 => return "Content Too Large"
+    421 => return "Misdirected Request"
+    422 => return "Unprocessable Content"
+    _ => return "Service Unavailable"
+  end
+  return "Service Unavailable"
+
+io _send (w:Web, status, body:bytes, hang_up) # @effects(read,write,alloc,io,trap)
+  m:HttpMsg = srv_msg w.srv w.slot
+  h:bytes = w.hdrs
+  close_it = hang_up || m.keep_alive == 0
+  if close_it
+    bytes_push h "Connection: close\r\n"
+  end
+  bytes_push h "X-Content-Type-Options: nosniff\r\n"
+  why = _reason status
+  if (http_write_resp w.wire status why (html_cstr_len why) (bytes_ptr h) (bytes_len h) (bytes_ptr body) (bytes_len body)) == 0
+    io_write 2 "tracker: could not build a response\n"
+    return (srv_reply_404 w.srv w.slot)
+  end
+  return (srv_reply_preencoded w.srv w.slot w.wire close_it)
+
+# The finished page. No scripts run and nothing loads from elsewhere, so markup
+# that slipped through would still do nothing.
+io send_page (w:Web, status, hang_up) # @effects(read,write,alloc,io,trap)
+  h:bytes = w.hdrs
+  bytes_clear h
+  bytes_push h "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: same-origin\r\nContent-Security-Policy: default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'\r\n"
+  if status == 405
+    bytes_push h "Allow: GET, POST\r\n"
+  end
+  return (_send w status w.page hang_up)
+
+io send_file (w:Web, kind, body:bytes) # @effects(read,write,alloc,io,trap)
+  h:bytes = w.hdrs
+  bytes_clear h
+  bytes_push h "Content-Type: "
+  html_push h kind
+  bytes_push h "\r\nCache-Control: max-age=600\r\n"
+  return (_send w 200 body 0)
+
+# See Other: the browser loads `to` with GET, so reloading never repeats a change.
+io send_on (w:Web, to:bytes) # @effects(read,write,alloc,io,trap)
+  h:bytes = w.hdrs
+  bytes_clear h
+  bytes_push h "Location: "
+  bytes_push h to
+  bytes_push h "\r\nCache-Control: no-store\r\n"
+  page:bytes = w.page
+  bytes_clear page
+  return (_send w 303 page 0)

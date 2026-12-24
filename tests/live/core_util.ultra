@@ -1,0 +1,63 @@
+# Shared by the live core tests. See core_run.sh.
+use prime as p
+
+io live_open () # @effects(read,write,alloc,io,state,trap)
+  port = env_get "PRIME_TEST_PORT"
+  if port == 0
+    println "    PRIME_TEST_PORT is not set"
+    return 0
+  end
+  b:bytes = port
+  return (p.connect "127.0.0.1" (parse_i64 (bytes_ptr b) (bytes_len b)) "prime" "prime")
+
+io live_run (db, s) # @effects(read,write,alloc,io,state,trap)
+  r = p.exec db (p.lit s) (vec_new 1)
+  if r == 0
+    e:bytes = p.error db
+    println "    {e}"
+  end
+  return r
+
+io live_refused (db, s, want) # @effects(read,write,alloc,io,state,trap)
+  r = p.exec db (p.lit s) (vec_new 1)
+  return r == 0 && (live_says db want)
+
+io live_says (db, want) # @effects(read,write,alloc,io,state,trap)
+  e:bytes = p.error db
+  w:bytes = p.lit want
+  if (mem_find (bytes_ptr e) (bytes_len e) (bytes_ptr w) (bytes_len w)) >= 0
+    return 1
+  end
+  println "    got: {e}"
+  println "    want: {w}"
+  return 0
+
+io live_same (a:bytes, b:bytes) # @effects(read,write,alloc,io,state,trap)
+  return (bytes_len a) == (bytes_len b) && ((bytes_len a) == 0 || (mem_eq (bytes_ptr a) (bytes_ptr b) (bytes_len a)))
+
+io live_count (db, table) # @effects(read,write,alloc,io,state,trap)
+  return (p.cell_int (p.exec db (_with "select count(*) from " table "") (vec_new 1)) 0 0)
+
+io live_fresh (db, table) # @effects(read,write,alloc,io,state,trap)
+  p.exec db (_with "drop table if exists " table "") (vec_new 1)
+  return (p.exec db (_with "create table " table " (key bigint primary key generated always as identity, n bigint not null, b boolean not null, t text not null)") (vec_new 1)) != 0
+
+io live_put (db, table, n, b, t) # @effects(read,write,alloc,io,state,trap)
+  ps = vec_new 3
+  p.param_int ps n
+  p.param_bool ps b
+  p.param_text ps t
+  return (p.exec db (_with "insert into " table " (n, b, t) values ($1, $2, $3) returning key") ps)
+
+io _with (a, table, z) # @effects(read,write,alloc,io,state,trap)
+  s:bytes = p.lit a
+  bytes_push s (p.lit table)
+  bytes_push s (p.lit z)
+  return s
+
+# UltraLang has no sleep, so wait on nothing instead.
+io live_nap (ms) # @effects(read,write,alloc,io,state,trap)
+  p0 = net_poll_new
+  net_poll_wait p0 (vec_new 1) (vec_new 1) ms
+  net_poll_close p0
+  return 0

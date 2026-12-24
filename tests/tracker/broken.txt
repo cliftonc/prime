@@ -1,0 +1,9 @@
+# name | rule that must fail | transition | line to delete, or old=>new
+# Each is checked as it is, then again with the other rules removed.
+skip_a_step | one_step_at_a_time | MOVE | guard to - desk == 1 || desk - to == 1=>guard to != desk
+skip_backwards | one_step_at_a_time | MOVE | guard to - desk == 1 || desk - to == 1=>guard to != desk && to - desk <= 1
+stay_put | one_step_at_a_time | MOVE | guard to - desk == 1 || desk - to == 1
+start_new_in_doing | new_issues_start_open | NEW | desk = 1=>desk = 2
+moved_still_counts_as_new | new_issues_start_open | MOVE | born = 0
+swap_issues_mid_move | one_step_at_a_time | PICK_UP | guard desk == 0
+last_move_left_behind | empty_desk_is_clean | PUT_DOWN | was = 0

@@ -1,0 +1,4 @@
+# expect 2: expected "as" but found "is"
+table things is Thing
+  key int primary
+  a int

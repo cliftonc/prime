@@ -1,0 +1,104 @@
+# How much memory does each query keep? UltraLang never frees memory a function
+# has returned, so a program keeps every result it asks for. This checks that
+# prime keeps nothing beyond that: exits 1 if a query costs more than its result
+# plus a small allowance. Run by core_run.sh.
+#
+# UltraLang hands out memory in order, so the distance between two allocations
+# is what was kept in between. Now and then it starts a new slab somewhere else;
+# those few jumps are counted and left out.
+use prime as p
+
+# 20 rows of a number, a bool and 200 letters: 5,020 to 5,180 bytes as a result.
+io _numbers (db, sql:bytes, ps:vec, i) # @effects(read,write,alloc,io,state,trap)
+  vec_clear ps
+  p.param_int ps i
+  p.param_bool ps 1
+  r = p.exec db sql ps
+  return (p.row_count r) == 20 && (p.cell_int r 19 0) == i && (p.cell_bool r 0 1)
+
+io _transaction (db, sql:bytes, ps:vec, i) # @effects(read,write,alloc,io,state,trap)
+  t = p.begin db
+  if (_numbers t sql ps i) == 0
+    return 0
+  end
+  return (p.commit t)
+
+io _failing (db, sql:bytes, ps:vec, i) # @effects(read,write,alloc,io,state,trap)
+  vec_clear ps
+  p.param_int ps i
+  return (p.exec db sql ps) == 0
+
+io _writing (db, sql:bytes, ps:vec, text:bytes) # @effects(read,write,alloc,io,state,trap)
+  vec_clear ps
+  p.param_text ps text
+  return (p.affected (p.exec db sql ps)) == 1
+
+io _pattern (db, which, sql:bytes, ps:vec, text:bytes, i) # @effects(read,write,alloc,io,state,trap)
+  if which == 0
+    return (_numbers db sql ps i)
+  elif which == 1
+    return (_transaction db sql ps i)
+  elif which == 2
+    return (_failing db sql ps i)
+  end
+  return (_writing db sql ps text)
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  port:bytes = env_get "PRIME_TEST_PORT"
+  db = p.connect "127.0.0.1" (parse_i64 (bytes_ptr port) (bytes_len port)) "prime" "prime"
+  if (p.ok db) == 0
+    println "could not connect"
+    exit 1
+  end
+  p.exec db (p.lit "drop table if exists core_m") (vec_new 1)
+  p.exec db (p.lit "create table core_m (t text not null)") (vec_new 1)
+  p.exec db (p.lit "insert into core_m values ('')") (vec_new 1)
+  sqls = vec_new 4
+  rows = "select $1::bigint, $2::boolean, repeat('x', 200) from generate_series(1, 20)"
+  vec_push sqls (p.lit rows)
+  vec_push sqls (p.lit rows)
+  vec_push sqls (p.lit "select nope + $1")
+  vec_push sqls (p.lit "update core_m set t = $1")
+  names = vec_new 4
+  vec_push names (p.lit "20-row query     ")
+  vec_push names (p.lit "in a transaction ")
+  vec_push names (p.lit "failed query     ")
+  vec_push names (p.lit "update with text ")
+  most = vec_new 4
+  vec_push most 5500
+  vec_push most 6000
+  vec_push most 32
+  vec_push most 128
+  text = p.lit "some text"
+  ps = vec_new 4
+  bad = 0
+  for which 0 4
+    total = 0
+    worst = 0
+    jumps = 0
+    for i 0 5000
+      before = buf_alloc 8
+      if (_pattern db which sqls[which] ps text i) == 0
+        println "wrong answer"
+        exit 1
+      end
+      kept = (buf_alloc 8) - before - 8
+      # The first few grow buffers that are then reused.
+      if i >= 100
+        if kept < 0 || kept > 1000000
+          jumps += 1
+        else
+          total += kept
+          worst = max worst kept
+        end
+      end
+    end
+    each = total / (4900 - jumps)
+    name:bytes = names[which]
+    println "{name} keeps {each} bytes, once {worst} (limit {most[which]}; {jumps} jumps)"
+    if each > most[which] || jumps > 10
+      bad = 1
+    end
+  end
+  p.close db
+  exit bad

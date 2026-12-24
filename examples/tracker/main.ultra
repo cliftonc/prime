@@ -1,0 +1,538 @@
+# An issue tracker in one binary: a small web app on 127.0.0.1, with its data in
+# Postgres through prime. Run it with start.sh, which explains the settings.
+#
+#   GET  /                      projects
+#   POST /projects              add one, with its first issues if given
+#   GET  /projects/7            its issues; ?status= ?priority= ?page=
+#   POST /projects/7/issues     add an issue
+#   GET  /issues/9              edit page
+#   POST /issues/9              save title and priority
+#   POST /issues/9/move         change status, if rules.ultra agrees
+#   POST /issues/9/remove
+use prime as p
+use ./schema/store as store
+use ./schema/projects as projects
+use ./schema/issues as issues
+use ./rules
+use ./views
+use ./web
+use ./style
+use std/utf8
+
+# checked   1 once the database has been reached and its tables match
+# try_after when to try connecting again, so a missing database is not hammered
+struct App (web, db, checked, try_after, host, port, user, dbname, css, icon, inter, oswald, plex)
+
+io log (what, detail:bytes) # @effects(read,write,alloc,io)
+  o = bytes_new 256
+  html_push o "tracker: "
+  html_push o what
+  if detail != 0
+    html_push o ": "
+    for i 0 (bytes_len detail)
+      # Keep each entry on one line, whatever the database put in it.
+      c = detail[i]
+      if c < ' '
+        c = ' '
+      end
+      bytes_push_u8 o c
+    end
+  end
+  bytes_push_u8 o '\n'
+  io_write 2 o
+  return 0
+
+# ---- Answers ----
+
+io say (a:App, status, heading, detail) # @effects(read,write,alloc,io,trap)
+  w:Web = a.web
+  message_page w.page heading detail
+  # An unread body would be taken for the next request, so hang up on those.
+  return (send_page w status (status == 411 || status == 413))
+
+io not_found (a:App) # @effects(read,write,alloc,io,trap)
+  return (say a 404 "Not found" "There is nothing at this address. It may have been removed.")
+
+io bad_form (a:App) # @effects(read,write,alloc,io,trap)
+  return (say a 400 "That didn’t make sense" "The request had a missing or impossible value, so nothing was changed.")
+
+# The reason goes to the log. The browser is only told that something failed.
+io db_failed (a:App) # @effects(read,write,alloc,io,trap)
+  log "database" (p.error a.db)
+  return (say a 503 "The database isn’t answering" "Nothing was changed. Try again in a moment. The reason is in the tracker’s log.")
+
+io missing_or_failed (a:App) # @effects(read,write,alloc,io,trap)
+  if p.ok a.db
+    return (not_found a)
+  end
+  return (db_failed a)
+
+io go_to_project (a:App, k, s:Showing, note) # @effects(read,write,alloc,io,trap)
+  to = bytes_new 96
+  push_project_path to k
+  push_query to s note
+  return (send_on a.web to)
+
+# ---- Reading the request ----
+
+# Which issues the page was showing. The names are the same in links and forms.
+# A page number too big to be real is refused with the rest.
+io showing_from (a:App, posted) # @effects(read,write,alloc)
+  w:Web = a.web
+  if posted
+    status = form_number w "status" 0 3 0
+    priority = form_number w "priority" 0 4 0
+    page = form_number w "page" 1 100000 1
+  else
+    status = query_number w "status" 0 3 0
+    priority = query_number w "priority" 0 4 0
+    page = query_number w "page" 1 100000 1
+  end
+  if status < 0 || priority < 0 || page < 0
+    return 0
+  end
+  return (showing status priority page)
+
+io title_problem (code) # @effects(read)
+  match code
+    0 => return 0
+    1 => return "Give the issue a title."
+    2 => return "Keep the title to 200 characters."
+    _ => return "The title has characters that can’t be saved."
+  end
+  return 0
+
+io posted_line (a:App, name, most, out:bytes) # @effects(read,write,alloc)
+  raw = bytes_new 256
+  form_field a.web name raw
+  return (clean_line (bytes_ptr raw) (bytes_len raw) most out)
+
+# ---- Projects ----
+
+io show_projects (a:App, status, problem, name:bytes, lines:bytes) # @effects(read,write,alloc,io,state,trap)
+  w:Web = a.web
+  page = 1
+  note = 0
+  if problem == 0
+    page = query_number w "page" 1 100000 1
+    note = query_number w "note" 0 9 0
+  end
+  if page < 0
+    return (bad_form a)
+  end
+  # One more than fits, to know whether there is a next page.
+  found = projects.page a.db (p.everything) (projects.by_name) (PAGE_SIZE + 1) ((page - 1) * PAGE_SIZE)
+  if found == 0
+    return (db_failed a)
+  end
+  rows:vec = found
+  more = vec_len rows > PAGE_SIZE
+  if more
+    vec_trunc rows PAGE_SIZE
+  end
+  projects_page w.page rows (showing 0 0 page) more note problem name lines
+  return (send_page w status 0)
+
+# The issue titles in a textarea, one per line. 0 if any of them won't do.
+io first_titles (lines:bytes) # @effects(read,write,alloc)
+  titles = vec_new 20
+  from = 0
+  n = bytes_len lines
+  for i 0 (n + 1)
+    stop = i == n
+    if stop == 0
+      stop = lines[i] == '\n'
+    end
+    if stop
+      t = bytes_new 64
+      code = clean_line ((bytes_ptr lines) + from) (i - from) TITLE_MOST t
+      if code > 1 || vec_len titles > 20
+        return 0
+      end
+      if code == 0
+        vec_push titles t
+      end
+      from = i + 1
+    end
+  end
+  if vec_len titles > 20
+    return 0
+  end
+  return titles
+
+# The project and its first issues are saved together or not at all.
+io add_project (a:App) # @effects(read,write,alloc,io,state,trap)
+  name = bytes_new 64
+  code = posted_line a "name" NAME_MOST name
+  lines = bytes_new 256
+  form_field a.web "issues" lines
+  if (utf8_is_valid lines) == 0
+    return (bad_form a)
+  end
+  if code == 1
+    return (show_projects a 422 "Give the project a name." name lines)
+  end
+  if code != 0
+    return (show_projects a 422 "Keep the project name to 80 ordinary characters." name lines)
+  end
+  given = first_titles lines
+  if given == 0
+    return (show_projects a 422 "Give at most 20 first issues, each 200 characters or fewer." name lines)
+  end
+  titles:vec = given
+
+  t = p.begin a.db
+  if t == 0
+    return (db_failed a)
+  end
+  r:projects.Project = projects.fresh
+  r.name = name
+  fine = projects.add t r
+  for n 0 (vec_len titles)
+    if fine
+      fine = add_new_issue t r.key titles[n] 2
+    end
+  end
+  if fine == 0
+    # Rolling back clears the reason, so log it first.
+    log "project not added" (p.error a.db)
+    p.rollback t
+    return (say a 503 "The project wasn’t added" "Neither it nor its issues were saved. Try again in a moment. The reason is in the tracker’s log.")
+  end
+  if p.commit t == 0
+    return (db_failed a)
+  end
+  return (go_to_project a r.key (showing 0 0 1) 1)
+
+# ---- Issues ----
+
+# The rules say what status a new issue has.
+io add_new_issue (db, project, title:bytes, priority) # @effects(read,write,alloc,io,state)
+  PUT_DOWN
+  if (NEW) == 0
+    return 0
+  end
+  i:issues.Issue = issues.fresh
+  i.project = project
+  i.title = title
+  i.priority = priority
+  i.status = on_desk
+  PUT_DOWN
+  return (issues.add db i)
+
+io show_issues (a:App, k, s:Showing, status, problem, title:bytes, level) # @effects(read,write,alloc,io,state,trap)
+  w:Web = a.web
+  r:projects.Project = projects.find a.db k
+  if r == 0
+    return (missing_or_failed a)
+  end
+  want = issues.project_is k
+  if s.status > 0
+    want = p.both want (issues.status_is s.status)
+  end
+  if s.priority > 0
+    want = p.both want (issues.priority_is s.priority)
+  end
+  found = issues.page a.db want (p.down (issues.by_priority)) (PAGE_SIZE + 1) ((s.page - 1) * PAGE_SIZE)
+  if found == 0
+    return (db_failed a)
+  end
+  rows:vec = found
+  more = vec_len rows > PAGE_SIZE
+  if more
+    vec_trunc rows PAGE_SIZE
+  end
+  note = 0
+  if problem == 0
+    note = query_number w "note" 0 9 0
+  end
+  issues_page w.page r rows s more note problem title level
+  return (send_page w status 0)
+
+io add_issue (a:App, k) # @effects(read,write,alloc,io,state,trap)
+  s:Showing = showing_from a 1
+  level = form_number a.web "level" 1 4 (0 - 1)
+  if s == 0 || level < 0
+    return (bad_form a)
+  end
+  title = bytes_new 64
+  problem = title_problem (posted_line a "title" TITLE_MOST title)
+  if problem != 0
+    return (show_issues a k s 422 problem title level)
+  end
+  if projects.find a.db k == 0
+    return (missing_or_failed a)
+  end
+  if add_new_issue a.db k title level == 0
+    return (db_failed a)
+  end
+  return (go_to_project a k s 2)
+
+io show_issue (a:App, i:issues.Issue, s:Showing, status, problem) # @effects(read,write,alloc,io,state,trap)
+  w:Web = a.web
+  issue_page w.page i s problem
+  return (send_page w status 0)
+
+# Load the row, change it, save it.
+io edit_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,state,trap)
+  level = form_number a.web "level" 1 4 (0 - 1)
+  if level < 0
+    return (bad_form a)
+  end
+  title = bytes_new 64
+  problem = title_problem (posted_line a "title" TITLE_MOST title)
+  i.title = title
+  i.priority = level
+  if problem != 0
+    return (show_issue a i s 422 problem)
+  end
+  if issues.save a.db i == 0
+    return (gone_or_failed a i.key)
+  end
+  return (go_to_project a i.project s 3)
+
+# The new status is whatever rules.ultra leaves on the desk after MOVE, the
+# transition `ultra check` verifies. If MOVE refuses, nothing is saved.
+io move_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,state,trap)
+  from = form_number a.web "from" 1 3 (0 - 1)
+  to = form_number a.web "to" 1 3 (0 - 1)
+  if from < 0 || to < 0
+    return (bad_form a)
+  end
+  if i.status != from
+    return (show_issue a i s 409 "This issue was moved since you opened the page. Here is how it stands now.")
+  end
+  PUT_DOWN
+  PICK_UP i.status
+  allowed = MOVE to
+  now = on_desk
+  PUT_DOWN
+  if allowed == 0
+    return (show_issue a i s 409 "An issue moves one step at a time: open, doing, done. Nothing was changed.")
+  end
+  i.status = now
+  if issues.save a.db i == 0
+    return (gone_or_failed a i.key)
+  end
+  return (go_to_project a i.project s 4)
+
+io remove_issue (a:App, i:issues.Issue, s:Showing) # @effects(read,write,alloc,io,state,trap)
+  if issues.remove a.db i.key == 0
+    return (gone_or_failed a i.key)
+  end
+  return (go_to_project a i.project s 5)
+
+# A change that touched no row: did someone else remove it, or did Postgres fail?
+io gone_or_failed (a:App, k) # @effects(read,write,alloc,io,state,trap)
+  log "change not saved" (p.error a.db)
+  if issues.find a.db k == 0
+    return (missing_or_failed a)
+  end
+  return (say a 503 "The change wasn’t saved" "Try again in a moment. The reason is in the tracker’s log.")
+
+# ---- Routes ----
+
+# Connect on first use, and again a second after a failure.
+io database_ready (a:App) # @effects(read,write,alloc,io,state)
+  if a.checked
+    return 1
+  end
+  if a.db != 0 && (clock_ns) < a.try_after
+    return 0
+  end
+  if a.db != 0
+    p.close a.db
+  end
+  a.db = store.open_buf a.host a.port a.user a.dbname
+  if p.ok a.db
+    a.checked = 1
+    return 1
+  end
+  a.try_after = (clock_ns) + 1000000000
+  return 0
+
+io on_issue (a:App, k, posted) # @effects(read,write,alloc,io,state,trap)
+  w:Web = a.web
+  s:Showing = showing_from a posted
+  if s == 0
+    return (bad_form a)
+  end
+  i:issues.Issue = issues.find a.db k
+  if i == 0
+    return (missing_or_failed a)
+  end
+  n = part_count w
+  if n == 2 && posted
+    return (edit_issue a i s)
+  end
+  if n == 2
+    return (show_issue a i s 200 0)
+  end
+  if n == 3 && posted
+    if part_is w 2 "move"
+      return (move_issue a i s)
+    end
+    if part_is w 2 "remove"
+      return (remove_issue a i s)
+    end
+  end
+  return (not_found a)
+
+io on_asset (a:App) # @effects(read,write,alloc,io,trap)
+  w:Web = a.web
+  if part_is w 1 "tracker.css"
+    return (send_file w "text/css; charset=utf-8" a.css)
+  end
+  if part_is w 1 "icon.svg"
+    return (send_file w "image/svg+xml" a.icon)
+  end
+  font = 0
+  if part_is w 1 "inter.woff2"
+    font = a.inter
+  end
+  if part_is w 1 "oswald.woff2"
+    font = a.oswald
+  end
+  if part_is w 1 "plex.woff2"
+    font = a.plex
+  end
+  if font == 0
+    return (not_found a)
+  end
+  return (send_file w "font/woff2" font)
+
+io handle (a:App, slot) # @effects(read,write,alloc,io,state,trap)
+  w:Web = a.web
+  if (take_request w slot) == 0
+    message_page w.page "Bad request" "That was not a request the tracker understands."
+    return (send_page w 400 1)
+  end
+  wrong = body_problem w
+  if wrong != 0
+    return (say a wrong "That request is too big" "Forms here can hold about 16,000 characters. Nothing was changed.")
+  end
+  if (host_is_ours w) == 0
+    return (say a 421 "Wrong address" "Open the tracker at the address it printed when it started.")
+  end
+  posted = srv_method_eq w.srv w.slot "POST"
+  if posted == 0 && (srv_method_eq w.srv w.slot "GET") == 0
+    # HEAD must not get a body, so this answer has none.
+    bytes_clear w.page
+    return (send_page w 405 1)
+  end
+  if posted && (from_our_page w) == 0
+    return (say a 403 "Refused" "Changes can only be made from the tracker’s own pages. Nothing was changed.")
+  end
+  cut_path w
+  n = part_count w
+  if part_is w 0 "assets" && n == 2 && posted == 0
+    return (on_asset a)
+  end
+  if (database_ready a) == 0
+    return (db_failed a)
+  end
+
+  if srv_path_eq w.srv w.slot "/" && posted == 0
+    return (show_projects a 200 0 0 0)
+  end
+  if part_is w 0 "projects"
+    if n == 1 && posted
+      return (add_project a)
+    end
+    k = part_number w 1
+    if k > 0 && n == 2 && posted == 0
+      s:Showing = showing_from a 0
+      if s == 0
+        return (bad_form a)
+      end
+      return (show_issues a k s 200 0 0 2)
+    end
+    if k > 0 && n == 3 && posted && part_is w 2 "issues"
+      return (add_issue a k)
+    end
+  end
+  if part_is w 0 "issues" && n >= 2
+    id = part_number w 1
+    if id > 0
+      return (on_issue a id posted)
+    end
+  end
+  return (not_found a)
+
+# ---- Starting ----
+
+io setting (name, otherwise) # @effects(read,write,alloc,io)
+  # A bare string passed along loses its length, and env_get would read it as
+  # bytes and crash.
+  named:bytes = p.lit name
+  v:bytes = env_get named
+  if v != 0
+    if bytes_len v > 0
+      return v
+    end
+  end
+  return (p.lit otherwise)
+
+# -1 if it is not a number.
+io number_setting (name, otherwise) # @effects(read,write,alloc,io)
+  v:bytes = setting name otherwise
+  return (plain_number (bytes_ptr v) (bytes_len v))
+
+io font_file (dir:bytes, name) # @effects(read,write,alloc,io)
+  if bytes_len dir == 0
+    return 0
+  end
+  path = bytes_new 256
+  bytes_push path dir
+  html_push path "/"
+  html_push path name
+  return (file_read path)
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  # UltraLang's own tcp_listen accepts connections from the whole network. So the
+  # socket is opened by start.sh, on 127.0.0.1 only, and handed over by number.
+  fd = number_setting "TRACKER_LISTEN_FD" "none"
+  port = number_setting "TRACKER_PORT" "none"
+  if fd < 3 || port < 1
+    log "start this with start.sh, which opens a socket that only this computer can reach" 0
+    return 2
+  end
+  srv:HttpServer = srv_new_from_fd fd port
+  if srv == 0
+    log "could not use the socket from start.sh" 0
+    return 2
+  end
+
+  a:App = alloc App
+  a.web = new_web srv port
+  a.db = 0
+  a.checked = 0
+  a.try_after = 0
+  a.host = setting "PGHOST" "127.0.0.1"
+  a.user = setting "PGUSER" "postgres"
+  a.dbname = setting "PGDATABASE" "tracker"
+  a.port = number_setting "PGPORT" "5432"
+  if a.port < 1 || a.port > 65535
+    log "PGPORT is not a port number" 0
+    return 2
+  end
+  a.css = stylesheet
+  a.icon = icon
+  fonts:bytes = setting "TRACKER_FONTS" ""
+  a.inter = font_file fonts "InterVariable.woff2"
+  a.oswald = font_file fonts "Oswald-Variable.woff2"
+  a.plex = font_file fonts "IBMPlexMono-Medium.woff2"
+
+  if (database_ready a) == 0
+    log "no database yet, will keep trying" (p.error a.db)
+  end
+  println "tracker: http://127.0.0.1:{port}"
+  while 1 == 1
+    slot = srv_next_req srv
+    if slot < 0
+      log "the server stopped" 0
+      return 1
+    end
+    handle a slot
+  end
+  return 0

@@ -1,0 +1,5 @@
+# expect 5: references a table that is not declared: "owners"
+table things
+  key int primary
+  name text
+  owner int references owners

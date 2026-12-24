@@ -1,0 +1,4 @@
+# expect 4: expected a table line, or an indented column, but found "name"
+table things
+  key int primary
+name text

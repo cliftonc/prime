@@ -1,0 +1,4 @@
+# expect 2: invalid name; use a lowercase letter, then lowercase letters, digits or _ (63 at most): "Things"
+table Things
+  key int primary
+  a int

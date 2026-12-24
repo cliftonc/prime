@@ -1,0 +1,2 @@
+# expect 2: a column must come after a table line; found "key"
+  key int primary

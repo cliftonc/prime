@@ -1,0 +1,5 @@
+# expect 5: references form a loop, so no first row could ever be added: "things"
+table things
+  key int primary
+  name text
+  parent int references things

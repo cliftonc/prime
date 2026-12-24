@@ -1,0 +1,5 @@
+# expect 2: this table needs one column marked int primary: "empties"
+table empties
+table things
+  key int primary
+  name text

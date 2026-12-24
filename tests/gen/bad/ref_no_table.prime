@@ -1,0 +1,5 @@
+# expect 5: references needs a table name after it
+table things
+  key int primary
+  name text
+  owner int references

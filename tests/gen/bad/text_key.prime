@@ -1,0 +1,4 @@
+# expect 3: a primary key must be an int: "key"
+table things
+  key text primary
+  size int

@@ -1,0 +1,210 @@
+# Filters, ordering and parameter lists.
+#
+# A value can only leave a filter through `ps`, the parameter list. Nothing here
+# writes one into SQL text; render writes column names, operators and $1, $2...
+
+# op: 1 =  2 <>  3 >  4 <  5 and  6 or  7 everything. kind: 1 int, 2 bool, 3 text
+struct PrimeExpr (op, kind, col, val, l, r)
+struct PrimeOrder (col, down)
+
+io prime_cstr_len (s) # @effects(read)
+  n = 0
+  if s != 0
+    while (ptr_read_u8 s n) != 0
+      n += 1
+    end
+  end
+  return n
+
+# A string literal as text prime can use.
+io lit (s) # @effects(read,write,alloc)
+  n = prime_cstr_len s
+  b = bytes_new (n + 1)
+  if n > 0
+    bytes_push b s n
+  end
+  return b
+
+# ---- Parameters ----
+#
+# One entry per parameter. Numbers are held in place as a negative entry; text,
+# and numbers too large for that, are a bytes handle, which is always positive.
+# That saves allocating memory for each number, which UltraLang can't free.
+
+io _INLINE () # @effects(pure)
+  return 0 - 6917529027641081856
+
+io param_int (ps:vec, v) # @effects(read,write,alloc)
+  if v >= 2305843009213693952 || v < (0 - 2305843009213693952)
+    b = _digits v
+    vec_push ps b
+  else
+    vec_push ps (v + (_INLINE))
+  end
+  return 0
+
+io _digits (v) # @effects(read,write,alloc)
+  b = bytes_new 24
+  bytes_push_i64 b v
+  return b
+
+io param_bool (ps:vec, v) # @effects(read,write,alloc)
+  vec_push ps ((v != 0) + (_INLINE))
+  return 0
+
+io param_text (ps:vec, b:bytes) # @effects(read,write,alloc)
+  vec_push ps b
+  return 0
+
+# Append parameter i as text to out. Returns 0 if there is no value there.
+io prime_param_write (out:bytes, ps:vec, i) # @effects(read,write,alloc)
+  x = ps[i]
+  if x == 0
+    return 0
+  end
+  if x < 0
+    bytes_push_i64 out (x - (_INLINE))
+  else
+    b:bytes = x
+    if bytes_len b > 0
+      bytes_push out b
+    end
+  end
+  return 1
+
+# ---- Filters ----
+
+io _pred (kind, col, op, v) # @effects(read,write,alloc)
+  e:PrimeExpr = alloc PrimeExpr
+  e.op = op
+  if op < 1 || op > 4
+    e.op = 0
+  end
+  e.kind = kind
+  e.col = lit col
+  e.val = v
+  e.l = 0
+  e.r = 0
+  return e
+
+io pred_int (col, op, v) # @effects(read,write,alloc)
+  return (_pred 1 col op v)
+
+io pred_bool (col, op, v) # @effects(read,write,alloc)
+  return (_pred 2 col op v)
+
+io pred_text (col, op, b) # @effects(read,write,alloc)
+  return (_pred 3 col op b)
+
+io _join (op, a, b) # @effects(write,alloc)
+  e:PrimeExpr = alloc PrimeExpr
+  e.op = op
+  e.kind = 0
+  e.col = 0
+  e.val = 0
+  e.l = a
+  e.r = b
+  return e
+
+io both (a, b) # @effects(write,alloc)
+  return (_join 5 a b)
+
+io either (a, b) # @effects(write,alloc)
+  return (_join 6 a b)
+
+io everything () # @effects(write,alloc)
+  return (_join 7 0 0)
+
+io _name (out:bytes, col:bytes) # @effects(read,write,alloc)
+  bytes_push_u8 out '"'
+  for i 0 (bytes_len col)
+    ch = col[i]
+    if ch == '"'
+      bytes_push_u8 out '"'
+    end
+    bytes_push_u8 out ch
+  end
+  bytes_push_u8 out '"'
+  return 0
+
+# A missing or invalid filter matches nothing, never everything.
+io render (out:bytes, ps:vec, e:PrimeExpr) # @effects(read,write,alloc)
+  if e == 0
+    bytes_push out "false"
+    return 0
+  end
+  op = e.op
+  if op == 7
+    bytes_push out "true"
+    return 0
+  end
+  if op == 5 || op == 6
+    left = e.l
+    right = e.r
+    bytes_push out "("
+    render out ps left
+    if op == 5
+      bytes_push out " and "
+    else
+      bytes_push out " or "
+    end
+    render out ps right
+    bytes_push out ")"
+    return 0
+  end
+  if op < 1 || op > 4
+    bytes_push out "false"
+    return 0
+  end
+  _name out e.col
+  if op == 1
+    bytes_push out " = $"
+  elif op == 2
+    bytes_push out " <> $"
+  elif op == 3
+    bytes_push out " > $"
+  else
+    bytes_push out " < $"
+  end
+  if e.kind == 1
+    param_int ps e.val
+  elif e.kind == 2
+    param_bool ps e.val
+  else
+    param_text ps e.val
+  end
+  bytes_push_i64 out (vec_len ps)
+  return 0
+
+# ---- Ordering ----
+
+io _order (col, down_first) # @effects(write,alloc)
+  o:PrimeOrder = alloc PrimeOrder
+  o.col = col
+  o.down = down_first
+  return o
+
+io order_col (col) # @effects(read,write,alloc)
+  return (_order (lit col) 0)
+
+io up (ord:PrimeOrder) # @effects(read,write,alloc)
+  if ord == 0
+    return 0
+  end
+  return (_order ord.col 0)
+
+io down (ord:PrimeOrder) # @effects(read,write,alloc)
+  if ord == 0
+    return 0
+  end
+  return (_order ord.col 1)
+
+io render_order (out:bytes, ord:PrimeOrder) # @effects(read,write,alloc)
+  if ord == 0
+    return 0
+  end
+  _name out ord.col
+  if ord.down == 1
+    bytes_push out " desc"
+  end
+  return 0

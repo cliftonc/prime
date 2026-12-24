@@ -1,0 +1,64 @@
+# prime
+
+A Postgres library for [UltraLang](https://ultra.leostera.dev). Rows are structs you load, change and save, and filters are named after your columns.
+
+```
+use prime as p
+use ./schema/store as store
+use ./schema/issues as issues
+
+db = store.open "127.0.0.1" 5432 "me" "tracker"
+i:issues.Issue = issues.find db 1
+i.status = 2
+issues.save db i
+urgent:vec = issues.all db (p.both (issues.status_is 1) (issues.priority_over 2))
+```
+
+prime is independent and not an official UltraLang project.
+
+## What is checked
+
+`ultra check` proves the connection rules for all 8 pooled connections:
+
+1. No query before login completes.
+2. A connection never returns to the pool with a transaction open.
+3. One caller at a time, and each result goes to the query that asked.
+4. A closed connection is never reused.
+
+The library asks those same rules for permission before it sends anything. The checker can't see inside I/O code, so SQL, the wire protocol and the code generator are tested instead, against a real Postgres.
+
+```
+scripts/verify.sh          # everything, under a minute
+scripts/verify.sh --names  # also every reserved name, about 4 minutes
+```
+
+You need Postgres 18's command-line tools and Python 3.
+
+## Toolchain
+
+prime needs a newer UltraLang than the current release, v0.83.0, which is also what the official installer gives you. It was built with the project's own CI build of `main` at `19559b0f`. The scripts look for it at `~/.local/share/ultralang/latest`, or wherever `ULTRA` points.
+
+## Limits
+
+prime suits local tools and experiments, not production services.
+
+- No password login or encryption, so use a local Postgres only.
+- No joins, nullable columns, dates, or changes to existing tables.
+- No query timeout: if Postgres stalls, so does the app.
+- UltraLang doesn't free returned memory, so long-running apps grow. Loading 20 issues keeps about 6 KB.
+- If Postgres hangs up during a write, macOS can kill the program. Start it with `trap '' PIPE`, as `examples/tracker/start.sh` does.
+- Tested on macOS arm64 only.
+
+## Layout
+
+| Folder | What's in it |
+|---|---|
+| `lib/prime` | The library. Copy it into your app's `lib/`. |
+| `tools/primegen` | Turns `schema/tables.prime` into Ultra modules and `schema.sql` |
+| `examples/tracker` | An issue tracker built with prime |
+| `site` | The documentation site |
+| `tests`, `scripts` | The checks above |
+
+## License
+
+MIT, see [LICENSE](LICENSE). The fonts in `site/assets/fonts` have their own licenses, included beside them.

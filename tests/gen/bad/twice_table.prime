@@ -1,0 +1,7 @@
+# expect 5: this table is declared twice: "things"
+table things
+  key int primary
+  name text
+table things
+  key int primary
+  name text

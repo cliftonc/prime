@@ -1,0 +1,4 @@
+# expect 2: this struct name is a word UltraLang keeps for itself: "Bytes"
+table things as Bytes
+  key int primary
+  a int

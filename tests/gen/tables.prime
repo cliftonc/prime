@@ -1,0 +1,11 @@
+table projects
+  key   int   primary
+  name  text
+
+table issues
+  key       int   primary
+  project   int   references projects
+  title     text
+  status    int
+  priority  int
+  urgent    bool

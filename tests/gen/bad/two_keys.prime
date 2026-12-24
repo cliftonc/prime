@@ -1,0 +1,4 @@
+# expect 4: this table already has a primary key; remove primary from "code"
+table things
+  key int primary
+  code int primary

@@ -1,0 +1,4 @@
+# expect 2: this table needs one column marked int primary: "things"
+table things
+  name text
+  size int

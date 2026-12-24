@@ -1,0 +1,4 @@
+# expect 2: invalid struct name; use a capital letter, then letters or digits (60 at most): "thing"
+table things as thing
+  key int primary
+  a int

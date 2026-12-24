@@ -1,0 +1,130 @@
+# Values survive the trip to a real Postgres and back.
+use prime as p
+use ./core_util
+
+# Save a text, load it, and also ask Postgres for its bytes in hex, so a mistake
+# made the same way in both directions still shows.
+io _round_trip (db, t:bytes) # @effects(read,write,alloc,io,state,trap)
+  r = live_put db "core_v" 1 1 t
+  if r == 0
+    return 0
+  end
+  ps = vec_new 1
+  p.param_int ps (p.cell_int r 0 0)
+  back = p.exec db (p.lit "select t, encode(convert_to(t, 'UTF8'), 'hex') from core_v where key = $1") ps
+  hex = bytes_new 64
+  digits = "0123456789abcdef"
+  for i 0 (bytes_len t)
+    bytes_push_u8 hex (ptr_read_u8 digits (t[i] >> 4))
+    bytes_push_u8 hex (ptr_read_u8 digits (t[i] & 15))
+  end
+  return (p.row_count back) == 1 && (live_same (p.cell_text back 0 0) t) && (live_same (p.cell_text back 0 1) hex)
+
+test text_survives_exactly
+  db = live_open
+  assert (p.ok db)
+  assert (live_fresh db "core_v")
+  assert (_round_trip db (p.lit ""))
+  assert (_round_trip db (p.lit "it's \"quoted\" \\ back\\slash $1 %s"))
+  assert (_round_trip db (p.lit "'); drop table core_v; --"))
+  assert (_round_trip db (p.lit "' or '1'='1"))
+  assert (_round_trip db (p.lit "line\none\ttab\r\n"))
+  assert (_round_trip db (p.lit "Zoë 日本語 🟢 e\u0301"))
+  assert (_round_trip db (p.lit "NULL"))
+  assert_eq (live_count db "core_v") 7
+  p.close db
+end
+
+test random_text_survives_exactly
+  db = live_open
+  assert (live_fresh db "core_v")
+  s = 12345
+  for i 0 300
+    t = bytes_new 64
+    n = i % 90
+    for k 0 n
+      s = (s * 1103515245 + 12345) & 0x7fffffff
+      pick = (s >> 8) % 8
+      if pick == 0
+        bytes_push t "🟢"
+      elif pick == 1
+        bytes_push t "é"
+      elif pick == 2
+        bytes_push_u8 t '\''
+      else
+        bytes_push_u8 t (1 + (s >> 12) % 127)
+      end
+    end
+    assert (_round_trip db t)
+  end
+  p.close db
+end
+
+test zero_bytes_and_bad_utf8_are_refused
+  db = live_open
+  assert (live_fresh db "core_v")
+  nul:bytes = p.lit "before"
+  bytes_push_u8 nul 0
+  bytes_push nul "after"
+  assert_eq (live_put db "core_v" 1 1 nul) 0
+  assert (live_says db "zero byte")
+  bad:bytes = p.lit "x"
+  bytes_push_u8 bad 0xff
+  assert_eq (live_put db "core_v" 1 1 bad) 0
+  assert (live_says db "SQLSTATE 22021")
+  assert_eq (live_count db "core_v") 0
+  p.close db
+end
+
+io _int_back (db, n) # @effects(read,write,alloc,io,state,trap)
+  r = live_put db "core_v" n 0 (p.lit "x")
+  ps = vec_new 2
+  p.param_int ps n
+  p.param_int ps (p.cell_int r 0 0)
+  back = p.exec db (p.lit "select n, b from core_v where n = $1 and key = $2") ps
+  return (p.row_count back) == 1 && (p.cell_int back 0 0) == n && (p.cell_bool back 0 1) == 0
+
+test whole_numbers_to_the_64_bit_limits
+  db = live_open
+  assert (live_fresh db "core_v")
+  top = 9223372036854775807
+  edge = 2305843009213693952
+  assert (_int_back db 0)
+  assert (_int_back db 1)
+  assert (_int_back db (0 - 1))
+  assert (_int_back db top)
+  assert (_int_back db (0 - top))
+  assert (_int_back db (0 - top - 1))
+  for d 0 3
+    assert (_int_back db (edge - 1 + d))
+    assert (_int_back db (0 - edge - 1 + d))
+  end
+  r = live_run db "select min(n) = -9223372036854775808, max(n) = 9223372036854775807 from core_v"
+  assert (p.cell_bool r 0 0)
+  assert (p.cell_bool r 0 1)
+  p.close db
+end
+
+test more_rows_than_a_read_buffer
+  db = live_open
+  r = live_run db "select g, g % 2 = 0, repeat('x', (g % 50)::int) from generate_series(1, 50000) g"
+  assert_eq (p.row_count r) 50000
+  assert_eq (p.affected r) 50000
+  bad = 0
+  for i 0 50000
+    if (p.cell_int r i 0) != i + 1 || (p.cell_bool r i 1) != (i % 2) || (bytes_len (p.cell_text r i 2)) != ((i + 1) % 50)
+      bad += 1
+    end
+  end
+  assert_eq bad 0
+  big = live_run db "select repeat('abcdefghij', 500000)"
+  assert_eq (bytes_len (p.cell_text big 0 0)) 5000000
+  p.close db
+end
+
+test values_and_rows_over_the_limit
+  db = live_open
+  assert (live_refused db "select repeat('x', 17000000)" "16 MB limit")
+  assert (live_run db "select 1")
+  p.close db
+end

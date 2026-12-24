@@ -1,0 +1,899 @@
+# The only file in prime that touches a socket.
+#
+# Every operation asks pool.ultra first and sends nothing if it is refused.
+# Everything read from the server is treated as untrusted: a length or message
+# that doesn't fit the protocol closes the connection.
+use ./pool
+use ./row
+use ./sql as sq
+
+# slot   which of the pool's connections this is
+# fd     socket, -1 when closed
+# leases counts every lease; the newest number is the only one that works
+# inb    bytes received, used from pos; outb is what we are about to send
+# poll   watches fd; waits is what for: 1 to read, 2 to write
+# The buffers are kept and reused, because UltraLang can't free them.
+struct PrimeConn (slot, fd, leases, asks, inb, outb, spare, chunk, tag, poll, waits, evs, seen, pos, cells, text, word, none)
+
+# Largest single message accepted or sent, and largest whole result.
+io _MAX_MESSAGE () # @effects(pure)
+  return 16777216
+io _MAX_RESULT () # @effects(pure)
+  return 268435456
+io _LOGIN_MS () # @effects(pure)
+  return 10000
+
+io prime_conn_new (slot) # @effects(write,alloc)
+  c:PrimeConn = alloc PrimeConn
+  c.slot = slot
+  c.fd = 0 - 1
+  c.leases = 0
+  c.asks = 0
+  c.inb = bytes_new 64
+  c.outb = bytes_new 64
+  c.spare = bytes_new 64
+  c.chunk = 0
+  c.tag = bytes_new 64
+  c.poll = 0 - 1
+  c.waits = 0
+  c.evs = vec_new 4
+  c.seen = vec_new 4
+  c.pos = 0
+  c.cells = vec_new 8
+  c.text = bytes_new 64
+  c.word = bytes_new 16
+  c.none = vec_new 1
+  return c
+
+io prime_say (err:bytes, s) # @effects(read,write,alloc)
+  bytes_clear err
+  bytes_push err s (prime_cstr_len s)
+  return 0
+
+# ---- Building messages ----
+
+io _be32 (o:bytes, n) # @effects(read,write,alloc)
+  bytes_push_u8 o ((n >> 24) & 255)
+  bytes_push_u8 o ((n >> 16) & 255)
+  bytes_push_u8 o ((n >> 8) & 255)
+  bytes_push_u8 o (n & 255)
+  return 0
+
+io _be16 (o:bytes, n) # @effects(read,write,alloc)
+  bytes_push_u8 o ((n >> 8) & 255)
+  bytes_push_u8 o (n & 255)
+  return 0
+
+# Fill in a length written as zeros earlier. It counts itself and what follows.
+io _patch (o:bytes, at0, n) # @effects(read,write)
+  p = bytes_ptr o
+  ptr_write_u8 p at0 ((n >> 24) & 255)
+  ptr_write_u8 p (at0 + 1) ((n >> 16) & 255)
+  ptr_write_u8 p (at0 + 2) ((n >> 8) & 255)
+  ptr_write_u8 p (at0 + 3) (n & 255)
+  return 0
+
+io _setting (o:bytes, key, val:bytes) # @effects(read,write,alloc)
+  bytes_push o key (prime_cstr_len key)
+  bytes_push_u8 o 0
+  bytes_push o val
+  bytes_push_u8 o 0
+  return 0
+
+io _has_nul (b:bytes) # @effects(read)
+  if bytes_len b == 0
+    return 0
+  end
+  return (mem_find_u8 (bytes_ptr b) (bytes_len b) 0) >= 0
+
+# Parse, Bind, Execute, Sync. Returns 0 with a reason if it can't be sent.
+io _write_query (o:bytes, sql:bytes, ps:vec, err:bytes) # @effects(read,write,alloc)
+  bytes_clear o
+  if sql == 0 || ps == 0
+    return (prime_say err "missing SQL or parameter list")
+  end
+  if _has_nul sql
+    return (prime_say err "SQL contains a zero byte")
+  end
+  if vec_len ps > 65535
+    return (prime_say err "too many parameters (the limit is 65535)")
+  end
+  if bytes_len sql > (_MAX_MESSAGE)
+    return (prime_say err "SQL is larger than prime's 16 MB message limit")
+  end
+  bytes_push_u8 o 'P'
+  _be32 o 0
+  bytes_push_u8 o 0
+  if bytes_len sql > 0
+    bytes_push o sql
+  end
+  bytes_push_u8 o 0
+  _be16 o 0
+  _patch o 1 ((bytes_len o) - 1)
+  bind = bytes_len o
+  bytes_push_u8 o 'B'
+  _be32 o 0
+  bytes_push_u8 o 0
+  bytes_push_u8 o 0
+  _be16 o 0
+  _be16 o (vec_len ps)
+  for i 0 (vec_len ps)
+    size_at = bytes_len o
+    _be32 o 0
+    if (prime_param_write o ps i) == 0
+      return (prime_say err "a text parameter is missing its value")
+    end
+    n = (bytes_len o) - size_at - 4
+    if (bytes_len o) - bind > (_MAX_MESSAGE)
+      return (prime_say err "values are larger than prime's 16 MB message limit")
+    end
+    if n > 0
+      if (mem_find_u8 ((bytes_ptr o) + size_at + 4) n 0) >= 0
+        return (prime_say err "text contains a zero byte, which Postgres cannot store")
+      end
+    end
+    _patch o size_at n
+  end
+  _be16 o 0
+  _patch o (bind + 1) ((bytes_len o) - bind - 1)
+  bytes_push_u8 o 'E'
+  _be32 o 9
+  bytes_push_u8 o 0
+  _be32 o 0
+  bytes_push_u8 o 'S'
+  _be32 o 4
+  return 1
+
+# ---- Reading messages ----
+
+io _rd32 (p) # @effects(read)
+  return ((ptr_read_u8 p 0) << 24) | ((ptr_read_u8 p 1) << 16) | ((ptr_read_u8 p 2) << 8) | (ptr_read_u8 p 3)
+
+io _rd16 (p) # @effects(read)
+  return ((ptr_read_u8 p 0) << 8) | (ptr_read_u8 p 1)
+
+io _known (tag) # @effects(pure)
+  match tag
+    'R'|'S'|'K'|'Z'|'E'|'N'|'A'|'1'|'2'|'n'|'D'|'C'|'I'|'T'|'t'|'s'|'G'|'H'|'W'|'v'|'3'|'d'|'c'|'V' => return 1
+    _ => return 0
+  end
+  return 0
+
+# Whole size of the message at pos, 0 if more bytes are needed, -1 if it can't
+# be a Postgres message, -2 if it is a row larger than the limit. Only rows are
+# ever that large, so any other oversized message means this isn't Postgres.
+io _message (b:bytes, pos) # @effects(read)
+  have = (bytes_len b) - pos
+  if have < 1
+    return 0
+  end
+  if (_known b[pos]) == 0
+    return -1
+  end
+  if have < 5
+    return 0
+  end
+  n = _rd32 ((bytes_ptr b) + pos + 1)
+  if n < 4
+    return -1
+  end
+  if n > (_MAX_MESSAGE)
+    if b[pos] == 'D'
+      return -2
+    end
+    return -1
+  end
+  if have < n + 1
+    return 0
+  end
+  return n + 1
+
+# Add a data row's cells. Returns the column count, or -1 if malformed, or -2 if
+# the row is sound but has a NULL in it.
+io _row (p, n, cells:vec, text:bytes) # @effects(read,write,alloc)
+  if n < 2
+    return -1
+  end
+  cols = _rd16 p
+  at0 = 2
+  empty = 0
+  for i 0 cols
+    if at0 + 4 > n
+      return -1
+    end
+    size = _rd32 (p + at0)
+    at0 += 4
+    if size == 0xFFFFFFFF
+      empty = 1
+      size = 0
+    end
+    if size > n - at0
+      return -1
+    end
+    vec_push cells (bytes_len text)
+    vec_push cells size
+    if size > 0
+      bytes_push text (p + at0) size
+    end
+    at0 += size
+  end
+  if at0 != n
+    return -1
+  end
+  if empty == 1
+    return -2
+  end
+  return cols
+
+# Put the server's message and code in err. Returns 0 if malformed.
+io _server_error (p, n, err:bytes) # @effects(read,write,alloc)
+  bytes_clear err
+  code = 0
+  code_n = 0
+  i = 0
+  while i < n
+    kind = ptr_read_u8 p i
+    i += 1
+    if kind == 0
+      if i != n
+        return 0
+      end
+      if bytes_len err == 0
+        bytes_push err "Postgres reported an error without a message"
+      end
+      if code_n > 0
+        bytes_push err " (SQLSTATE "
+        bytes_push err (p + code) code_n
+        bytes_push err ")"
+      end
+      return 1
+    end
+    size = 0 - 1
+    if i < n
+      size = mem_find_u8 (p + i) (n - i) 0
+    end
+    if size < 0
+      return 0
+    end
+    if kind == 'M' && size > 0
+      bytes_push err (p + i) size
+    end
+    if kind == 'C'
+      code = i
+      code_n = size
+    end
+    i += size + 1
+  end
+  return 0
+
+# "UPDATE 3" and "INSERT 0 3" both mean 3; "BEGIN" means 0.
+io _changed (tag:bytes) # @effects(read)
+  n = bytes_len tag
+  start = n
+  for i 0 n
+    if tag[i] == ' '
+      start = i + 1
+    end
+  end
+  if start >= n
+    return 0
+  end
+  for k start n
+    if tag[k] < '0' || tag[k] > '9'
+      return 0
+    end
+  end
+  return (parse_i64 ((bytes_ptr tag) + start) (n - start))
+
+# ---- The socket ----
+
+# UltraLang can't ignore SIGPIPE: writing to a connection the server has reset
+# kills the whole program. So the socket is nonblocking, every write first waits
+# until the system says the connection is writable and not reset, and writes are
+# as few and large as possible, with 1 ms between them so a reset can show up. A
+# reset landing at the exact moment of a write is still fatal. Starting it from a
+# shell with `trap '' PIPE` removes the risk; prime then reports a lost connection.
+
+# Wait to read (1) or write (2). Returns the events, 0 if nothing happened in
+# ms, or 4 if the connection is gone. A negative ms waits for as long as it takes.
+io _wait (c:PrimeConn, mask, ms) # @effects(read,write,alloc,io)
+  if c.waits != mask
+    if (net_poll_add c.poll c.fd mask) != 0
+      return 4
+    end
+    c.waits = mask
+  end
+  evs:vec = c.evs
+  seen:vec = c.seen
+  vec_clear evs
+  vec_clear seen
+  n = net_poll_wait c.poll seen evs ms
+  if n < 0
+    return 4
+  end
+  all = 0
+  for i 0 n
+    all = all | evs[i]
+  end
+  return all
+
+io _send (c:PrimeConn, o:bytes) # @effects(read,write,alloc,io)
+  off = 0
+  part:bytes = c.spare
+  while off < bytes_len o
+    ready = _wait c 2 (0 - 1)
+    if off > 0 && (ready & 4) == 0
+      ready = (_wait c 1 1) | (_wait c 2 0)
+    end
+    if (ready & 4) != 0
+      return 0
+    end
+    n = (bytes_len o) - off
+    if n > 524288
+      n = 524288
+    end
+    bytes_clear part
+    bytes_push part ((bytes_ptr o) + off) n
+    w = tcp_write c.fd part
+    if w > 0
+      off += w
+    elif w != -2
+      return 0
+    end
+  end
+  return 1
+
+# Read once. 1 got bytes, 0 disconnected, -1 nothing arrived within ms.
+io _fill (c:PrimeConn, ms) # @effects(read,write,alloc,io)
+  b:bytes = c.inb
+  if c.pos > 0
+    left = (bytes_len b) - c.pos
+    keep_b:bytes = c.spare
+    bytes_clear keep_b
+    if left > 0
+      bytes_push keep_b ((bytes_ptr b) + c.pos) left
+    end
+    bytes_clear b
+    if left > 0
+      bytes_push b keep_b
+    end
+    c.pos = 0
+  end
+  n = io_read c.fd c.chunk 16384
+  while n == -2
+    if (_wait c 1 ms) == 0
+      return -1
+    end
+    n = io_read c.fd c.chunk 16384
+  end
+  if n <= 0
+    return 0
+  end
+  bytes_push b c.chunk n
+  return 1
+
+io _live (c:PrimeConn) # @effects(read)
+  return c.fd >= 0
+
+io prime_conn_live (c:PrimeConn) # @effects(read)
+  return (_live c)
+
+io prime_conn_close (c:PrimeConn) # @effects(read,write,alloc,io,state)
+  if (_live c) == 0
+    return 0
+  end
+  if (POOL_PHASE c.slot) == 2
+    o:bytes = c.outb
+    bytes_clear o
+    bytes_push_u8 o 'X'
+    _be32 o 4
+    _send c o
+  end
+  POOL_CLOSE c.slot
+  net_poll_close c.poll
+  io_close c.fd
+  c.poll = 0 - 1
+  c.waits = 0
+  c.fd = 0 - 1
+  c.pos = 0
+  ib:bytes = c.inb
+  bytes_clear ib
+  return 0
+
+# Close because of what the server did. Always returns 0.
+io _drop (c:PrimeConn, err:bytes, why) # @effects(read,write,alloc,io,state)
+  prime_conn_close c
+  if why != 0
+    prime_say err why
+  end
+  return 0
+
+# The next whole message's size, reading as needed; 0 after closing.
+io _next (c:PrimeConn, err:bytes, ms, lost) # @effects(read,write,alloc,io,state)
+  b:bytes = c.inb
+  while 1
+    n = _message b c.pos
+    if n > 0
+      return n
+    end
+    if n == -1
+      return (_drop c err "malformed message from the server; connection closed")
+    end
+    if n == -2
+      return (_drop c err "the server sent a row over prime's 16 MB limit; connection closed")
+    end
+    got = _fill c ms
+    if got == -1
+      return (_drop c err "the server did not answer in time; connection closed")
+    end
+    if got == 0
+      return (_drop c err lost)
+    end
+  end
+  return 0
+
+# "127.0.0.1" as a number, or -1. UltraLang can only connect to a number.
+io _ipv4 (host:bytes) # @effects(read)
+  if str_eq (bytes_ptr host) (bytes_len host) "localhost"
+    return 0x7f000001
+  end
+  ip = 0
+  part = 0
+  digits = 0
+  dots = 0
+  for i 0 (bytes_len host)
+    ch = host[i]
+    if ch == '.'
+      if digits == 0 || dots == 3
+        return -1
+      end
+      ip = ip * 256 + part
+      part = 0
+      digits = 0
+      dots += 1
+    else
+      if ch < '0' || ch > '9'
+        return -1
+      end
+      part = part * 10 + ch - '0'
+      digits += 1
+      if part > 255 || digits > 3
+        return -1
+      end
+    end
+  end
+  if digits == 0 || dots != 3
+    return -1
+  end
+  return ip * 256 + part
+
+# Open and log in. Returns 1, or 0 with the reason in err.
+io prime_conn_open (c:PrimeConn, host:bytes, port, user:bytes, dbname:bytes, err:bytes) # @effects(read,write,alloc,io,state)
+  if (_has_nul host) || (_has_nul user) || (_has_nul dbname)
+    return (prime_say err "host, user and database names cannot contain a zero byte")
+  end
+  if (bytes_len host) == 0 || (bytes_len user) == 0 || (bytes_len dbname) == 0
+    return (prime_say err "host, user and database names cannot be empty")
+  end
+  if (bytes_len user) > 1024 || (bytes_len dbname) > 1024
+    return (prime_say err "user or database name is too long")
+  end
+  ip = _ipv4 host
+  if ip < 0
+    return (prime_say err "host must be an IPv4 address or localhost")
+  end
+  if port < 1 || port > 65535
+    return (prime_say err "port must be from 1 to 65535")
+  end
+  if (POOL_CONNECT c.slot) == 0
+    return (prime_say err "this connection is already in use")
+  end
+  fd = tcp_connect ip port
+  if fd < 0
+    POOL_CLOSE c.slot
+    return (prime_say err "could not connect to the server")
+  end
+  c.fd = fd
+  c.waits = 0
+  c.poll = net_poll_new
+  if c.poll < 0 || (net_set_nonblock fd) != 0
+    return (_drop c err "could not set up the connection")
+  end
+  c.pos = 0
+  if c.chunk == 0
+    c.chunk = buf_alloc 16384
+  end
+  ib:bytes = c.inb
+  bytes_clear ib
+  o:bytes = c.outb
+  bytes_clear o
+  _be32 o 0
+  _be32 o 196608
+  _setting o "user" user
+  _setting o "database" dbname
+  utf = sq.lit "UTF8"
+  _setting o "client_encoding" utf
+  bytes_push_u8 o 0
+  _patch o 0 (bytes_len o)
+  if (_send c o) == 0
+    return (_drop c err "connection lost during login")
+  end
+  welcomed = 0
+  while 1
+    n = _next c err (_LOGIN_MS) "the server closed the connection during login"
+    if n == 0
+      return 0
+    end
+    p = (bytes_ptr ib) + c.pos
+    tag = ptr_read_u8 p 0
+    body = p + 5
+    size = n - 5
+    c.pos += n
+    if tag == 'R'
+      if size < 4 || welcomed == 1
+        return (_drop c err "malformed login reply; connection closed")
+      end
+      kind = _rd32 body
+      if kind == 3 || kind == 5 || kind == 10
+        return (_drop c err "this server asks for a password, which prime does not support yet")
+      end
+      if kind != 0
+        return (_drop c err "this server's login method is not supported yet")
+      end
+      welcomed = 1
+    elif tag == 'E'
+      ok_msg = _server_error body size err
+      if ok_msg == 0
+        return (_drop c err "malformed error from the server; connection closed")
+      end
+      return (_drop c err 0)
+    elif tag == 'Z'
+      if size != 1 || welcomed == 0
+        return (_drop c err "malformed login reply; connection closed")
+      end
+      if (ptr_read_u8 body 0) != 'I' || (POOL_LOGIN_OK c.slot) == 0
+        return (_drop c err "malformed login reply; connection closed")
+      end
+      return 1
+    elif tag == 'K' || tag == 'S'
+      if welcomed == 0
+        return (_drop c err "malformed login reply; connection closed")
+      end
+    elif tag != 'N'
+      return (_drop c err "unexpected message during login; connection closed")
+    end
+  end
+  return 0
+
+# Between queries the server may only send notices. Anything else, including
+# its goodbye, means this connection can't be used. Returns 1 if it still can.
+io _quiet (c:PrimeConn) # @effects(read,write,alloc,io)
+  if (_live c) == 0
+    return 0
+  end
+  b:bytes = c.inb
+  while 1
+    n = _message b c.pos
+    if n < 0
+      return 0
+    end
+    if n > 0
+      tag = b[c.pos]
+      if tag != 'N' && tag != 'S' && tag != 'A'
+        return 0
+      end
+      c.pos += n
+    else
+      got = _fill c 0
+      if got == 0
+        return 0
+      end
+      if got == -1
+        return (bytes_len b) == c.pos
+      end
+    end
+  end
+  return 0
+
+io _who (lease) # @effects(pure)
+  return 1 + (lease & 1)
+
+# Take an idle connection. Returns the lease number, or 0 if it can't be had.
+io prime_conn_lease (c:PrimeConn) # @effects(read,write,alloc,io,state)
+  if (_live c) == 0
+    return 0
+  end
+  if (POOL_PHASE c.slot) != 2
+    return 0
+  end
+  if (_quiet c) == 0
+    prime_conn_close c
+    return 0
+  end
+  lease = c.leases + 1
+  if (POOL_LEASE c.slot (_who lease)) == 0
+    return 0
+  end
+  c.leases = lease
+  return lease
+
+io prime_conn_holds (c:PrimeConn, lease) # @effects(read,state)
+  return (_live c) && c.leases == lease && (POOL_PHASE c.slot) == 3
+
+# Give a connection back. If a transaction is still open the pool refuses, so
+# the connection is closed instead and Postgres undoes the work.
+io prime_conn_release (c:PrimeConn, lease) # @effects(read,write,alloc,io,state)
+  if (prime_conn_holds c lease) == 0
+    return 0
+  end
+  if (POOL_RELEASE c.slot (_who lease)) == 0
+    prime_conn_close c
+    return 0
+  end
+  return 1
+
+# 1 if the last command on this connection reported exactly this tag.
+io prime_conn_tag_is (c:PrimeConn, s) # @effects(read)
+  t:bytes = c.tag
+  n = prime_cstr_len s
+  return (bytes_len t) == n && (mem_eq (bytes_ptr t) s n)
+
+# Send one query and wait for its whole answer. Returns a Res, or 0 with the
+# reason in err. The connection is still usable afterwards unless it was closed.
+io prime_conn_run (c:PrimeConn, lease, sql:bytes, ps:vec, err:bytes) # @effects(read,write,alloc,io,state)
+  if (prime_conn_holds c lease) == 0
+    return (prime_say err "this connection is no longer held by this caller")
+  end
+  o:bytes = c.outb
+  if (_write_query o sql ps err) == 0
+    return 0
+  end
+  if (_quiet c) == 0
+    return (_drop c err "the server closed the connection; nothing was sent")
+  end
+  ask = c.asks + 1
+  ticket = 1 + (ask & 1)
+  if (POOL_SEND c.slot (_who lease) ticket) == 0
+    return (prime_say err "this connection cannot take a query now")
+  end
+  c.asks = ask
+  if (_send c o) == 0
+    return (_drop c err "connection lost while sending; the statement may or may not have run")
+  end
+  return (_collect c ticket err)
+
+# Run a bare word such as commit. Returns 1 or 0.
+io prime_conn_word (c:PrimeConn, lease, word, err:bytes) # @effects(read,write,alloc,io,state)
+  w:bytes = c.word
+  bytes_clear w
+  bytes_push w word (prime_cstr_len word)
+  return (prime_conn_run c lease w c.none err) != 0
+
+io _collect (c:PrimeConn, ticket, err:bytes) # @effects(read,write,alloc,io,state)
+  b:bytes = c.inb
+  tagb:bytes = c.tag
+  bytes_clear tagb
+  cells:vec = c.cells
+  text:bytes = c.text
+  vec_clear cells
+  bytes_clear text
+  rows = 0
+  width = 0
+  nulls = 0
+  failed = 0
+  finished = 0
+  while 1
+    # A failed statement's own error outranks the disconnect that follows it.
+    lost = "connection lost before the answer arrived; the statement may or may not have run"
+    if failed == 1
+      lost = 0
+    end
+    n = _next c err (0 - 1) lost
+    if n == 0
+      return 0
+    end
+    p = (bytes_ptr b) + c.pos
+    tag = ptr_read_u8 p 0
+    body = p + 5
+    size = n - 5
+    c.pos += n
+    if tag == 'D'
+      if failed == 1 || finished == 1
+        return (_drop c err "row out of order; connection closed")
+      end
+      got = _row body size cells text
+      if got == -1
+        return (_drop c err "malformed row from the server; connection closed")
+      end
+      if got == -2
+        nulls = 1
+        got = _rd16 body
+      end
+      if rows > 0 && got != width
+        return (_drop c err "rows with different column counts; connection closed")
+      end
+      width = got
+      rows += 1
+      if (bytes_len text) + (vec_len cells) * 8 > (_MAX_RESULT)
+        return (_drop c err "the result is over prime's 256 MB limit; connection closed")
+      end
+    elif tag == 'C'
+      if size < 1 || failed == 1 || finished == 1
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      if (mem_find_u8 body size 0) != size - 1
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      if size > 1
+        bytes_push tagb body (size - 1)
+      end
+      finished = 1
+    elif tag == 'I'
+      if size != 0 || failed == 1 || finished == 1
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      finished = 1
+    elif tag == '1' || tag == '2'
+      if size != 0
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+    elif tag == 'E'
+      if failed == 1
+        return (_drop c err "two errors for one statement; connection closed")
+      end
+      if (_server_error body size err) == 0
+        return (_drop c err "malformed error from the server; connection closed")
+      end
+      failed = 1
+    elif tag == 'Z'
+      if size != 1 || (failed == 0 && finished == 0)
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      state_now = ptr_read_u8 body 0
+      if state_now != 'I' && state_now != 'T' && state_now != 'E'
+        return (_drop c err "malformed reply from the server; connection closed")
+      end
+      if (POOL_DONE c.slot ticket (state_now != 'I')) == 0
+        return (_drop c err "an answer arrived for a different query; connection closed")
+      end
+      if failed == 1
+        return 0
+      end
+      if nulls == 1
+        return (prime_say err "the statement ran, but its result contains NULL, which prime does not support yet")
+      end
+      r = prime_res_new rows width (_changed tagb) cells text
+      if r == 0
+        return (prime_say err "out of memory for the result")
+      end
+      return r
+    elif tag == 'G' || tag == 'H' || tag == 'W'
+      return (_drop c err "COPY is not supported; connection closed")
+    elif tag != 'N' && tag != 'S' && tag != 'A'
+      return (_drop c err "unexpected message from the server; connection closed")
+    end
+  end
+  return 0
+
+# ---- Tests of the parts that don't need a socket ----
+
+io _hexbuf (s) # @effects(read,write,alloc)
+  b = bytes_new 64
+  i = 0
+  n = prime_cstr_len s
+  while i + 1 < n
+    v = 0
+    for k i (i + 2)
+      d = ptr_read_u8 s k
+      if d >= 'a'
+        v = v * 16 + d - 'a' + 10
+      else
+        v = v * 16 + d - '0'
+      end
+    end
+    bytes_push_u8 b v
+    i += 2
+  end
+  return b
+
+test hosts_become_numbers
+  assert_eq (_ipv4 (sq.lit "127.0.0.1")) 0x7f000001
+  assert_eq (_ipv4 (sq.lit "localhost")) 0x7f000001
+  assert_eq (_ipv4 (sq.lit "255.1.2.3")) 0xff010203
+  assert_eq (_ipv4 (sq.lit "")) -1
+  assert_eq (_ipv4 (sq.lit "1.2.3")) -1
+  assert_eq (_ipv4 (sq.lit "1.2.3.")) -1
+  assert_eq (_ipv4 (sq.lit "1..2.3")) -1
+  assert_eq (_ipv4 (sq.lit "1.2.3.4.5")) -1
+  assert_eq (_ipv4 (sq.lit "1.2.3.256")) -1
+  assert_eq (_ipv4 (sq.lit "db.example")) -1
+end
+
+test message_lengths
+  assert_eq (_message (_hexbuf "") 0) 0
+  assert_eq (_message (_hexbuf "5a") 0) 0
+  assert_eq (_message (_hexbuf "5a000000") 0) 0
+  assert_eq (_message (_hexbuf "5a00000005") 0) 0
+  assert_eq (_message (_hexbuf "5a0000000549") 0) 6
+  assert_eq (_message (_hexbuf "ff5a0000000549") 1) 6
+  assert_eq (_message (_hexbuf "00") 0) -1
+  assert_eq (_message (_hexbuf "5a00000003") 0) -1
+  assert_eq (_message (_hexbuf "5a00000000") 0) -1
+  assert_eq (_message (_hexbuf "5affffffff") 0) -1
+  assert_eq (_message (_hexbuf "4401000001") 0) -2
+  assert_eq (_message (_hexbuf "4401000000") 0) 0
+end
+
+io _row_of (s, cells:vec, text:bytes) # @effects(read,write,alloc)
+  b:bytes = _hexbuf s
+  vec_clear cells
+  bytes_clear text
+  return (_row (bytes_ptr b) (bytes_len b) cells text)
+
+test rows_stay_inside_their_message
+  cells = vec_new 8
+  text = bytes_new 8
+  assert_eq (_row_of "0002000000026869ffffffff" cells text) -2
+  assert_eq (_row_of "00020000000268690000000121" cells text) 2
+  assert (str_eq (bytes_ptr text) (bytes_len text) "hi!")
+  assert_eq cells[2] 2
+  assert_eq (_row_of "0000" cells text) 0
+  assert_eq (_row_of "" cells text) -1
+  assert_eq (_row_of "00" cells text) -1
+  assert_eq (_row_of "0001" cells text) -1
+  assert_eq (_row_of "0001000000" cells text) -1
+  assert_eq (_row_of "000100000003aabb" cells text) -1
+  assert_eq (_row_of "00017fffffffaabb" cells text) -1
+  assert_eq (_row_of "0001fffffffeaabb" cells text) -1
+  assert_eq (_row_of "000100000001aabb" cells text) -1
+  assert_eq (_row_of "ffff00000001aa" cells text) -1
+end
+
+test server_errors_are_read_or_rejected
+  err = bytes_new 32
+  b = _hexbuf "534552524f5200433233353035004d6e6f706500" 
+  assert_eq (_server_error (bytes_ptr b) (bytes_len b) err) 0
+  b2 = _hexbuf "534552524f5200433233353035004d6e6f70650000"
+  assert_eq (_server_error (bytes_ptr b2) (bytes_len b2) err) 1
+  assert (str_eq (bytes_ptr err) (bytes_len err) "nope (SQLSTATE 23505)")
+  b3 = _hexbuf "4d6e6f7065"
+  assert_eq (_server_error (bytes_ptr b3) (bytes_len b3) err) 0
+  assert_eq (_server_error (bytes_ptr b3) 0 err) 0
+  b4 = _hexbuf "0000"
+  assert_eq (_server_error (bytes_ptr b4) 2 err) 0
+end
+
+test counts_come_from_the_command_tag
+  assert_eq (_changed (sq.lit "UPDATE 3")) 3
+  assert_eq (_changed (sq.lit "INSERT 0 12")) 12
+  assert_eq (_changed (sq.lit "BEGIN")) 0
+  assert_eq (_changed (sq.lit "CREATE TABLE")) 0
+  assert_eq (_changed (sq.lit "")) 0
+end
+
+test queries_carry_values_apart_from_sql
+  o = bytes_new 64
+  err = bytes_new 64
+  ps = vec_new 4
+  sq.param_int ps (0 - 7)
+  sq.param_text ps (sq.lit "x'")
+  assert_eq (_write_query o (sq.lit "q $1") ps err) 1
+  want:bytes = _hexbuf "500000000c00712024310000004200000018000000000002000000022d370000000278270000450000000900000000005300000004"
+  assert_eq (bytes_len o) (bytes_len want)
+  assert (mem_eq (bytes_ptr o) (bytes_ptr want) (bytes_len want))
+end
+
+test unsendable_queries_are_refused
+  o = bytes_new 64
+  err = bytes_new 64
+  ps = vec_new 4
+  nul:bytes = sq.lit "a"
+  bytes_push_u8 nul 0
+  assert_eq (_write_query o nul ps err) 0
+  vec_push ps nul
+  assert_eq (_write_query o (sq.lit "x") ps err) 0
+  assert (bytes_len err > 0)
+  vec_clear ps
+  vec_push ps 0
+  assert_eq (_write_query o (sq.lit "x") ps err) 0
+end

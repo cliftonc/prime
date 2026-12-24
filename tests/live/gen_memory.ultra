@@ -1,0 +1,97 @@
+# Bytes each generated function keeps per call, run by gen.sh after gen_main.
+# UltraLang never frees what a function returned, so this is what a long-running
+# program grows by. Exits 1 if a call keeps more than its limit.
+#
+# Memory is handed out in order, so the distance between two allocations is what
+# was kept in between. The rare jump to a new slab is counted and left out.
+use prime as p
+use ./schema/store as store
+use ./schema/issues as issues
+
+io _call (db, which, i:issues.Issue) # @effects(read,write,alloc,io,state,trap)
+  if which == 0
+    return ((issues.find db i.key) != 0)
+  elif which == 1
+    found:vec = issues.all db (issues.status_is 7)
+    return (vec_len found) == 20
+  elif which == 2
+    found:vec = issues.page db (issues.status_is 7) (issues.by_priority) 20 0
+    return (vec_len found) == 20
+  elif which == 3
+    return (issues.save db i)
+  elif which == 4
+    return (issues.add db i)
+  elif which == 5
+    return (issues.remove db i.key)
+  end
+  return (issues.fresh) != 0
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  db = store.open "127.0.0.1" 54341 "prime" "prime"
+  if (p.ok db) == 0
+    println "could not open the store"
+    exit 1
+  end
+  for n 0 20
+    i:issues.Issue = issues.fresh
+    i.project = 1
+    i.title = p.lit "a title of 24 characters"
+    i.status = 7
+    if (issues.add db i) == 0
+      println "could not add a row"
+      exit 1
+    end
+  end
+  names = vec_new 8
+  vec_push names (p.lit "find          ")
+  vec_push names (p.lit "all, 20 rows  ")
+  vec_push names (p.lit "page, 20 rows ")
+  vec_push names (p.lit "save          ")
+  vec_push names (p.lit "add           ")
+  vec_push names (p.lit "remove        ")
+  vec_push names (p.lit "fresh         ")
+  most = vec_new 8
+  vec_push most 640
+  vec_push most 7000
+  vec_push most 7100
+  vec_push most 360
+  vec_push most 400
+  vec_push most 280
+  vec_push most 128
+  bad = 0
+  rows:vec = issues.all db (p.everything)
+  spare:issues.Issue = rows[0]
+  for which 0 7
+    total = 0
+    jumps = 0
+    for n 0 2000
+      if which == 5
+        issues.add db spare
+      end
+      before = buf_alloc 8
+      if (_call db which spare) == 0
+        println "wrong answer"
+        exit 1
+      end
+      kept = (buf_alloc 8) - before - 8
+      if which == 4
+        # Keep the table small so the other calls stay the same.
+        issues.remove db spare.key
+      end
+      if n >= 100
+        if kept < 0 || kept > 1000000
+          jumps += 1
+        else
+          total += kept
+        end
+      end
+    end
+    each = total / (1900 - jumps)
+    name:bytes = names[which]
+    println "{name} keeps {each} bytes (limit {most[which]}, {jumps} jumps)"
+    if each > most[which] || jumps > 10
+      bad = 1
+    end
+  end
+  p.close db
+  return bad

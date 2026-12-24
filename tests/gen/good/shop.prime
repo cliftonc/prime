@@ -1,0 +1,19 @@
+# Forward references, explicit struct names, comments, and columns named after
+# SQL keywords.
+table order_items            # -> OrderItem
+  id        int  primary
+  order_ref int  references orders
+  product   int  references news
+  select    text
+table news as Bulletin
+  where_at text              # the key need not come first
+  code     int primary
+  live     bool
+table categories
+  key  int primary
+  user text
+
+table orders
+  key    int primary
+  group  text
+  paid	bool

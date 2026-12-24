@@ -1,0 +1,107 @@
+# Results: one block of memory holding every cell of a query's answer.
+#
+# Layout: the Res fields, then an (offset, length) pair per cell, then the text.
+# UltraLang cannot free memory once a function returns it, so a result is one
+# block of exactly the size it needs. Everything else a query uses is reused.
+struct Res (rows, width, changed, text_at, size)
+
+io prime_res_new (rows, width, changed, cells:vec, text:bytes) # @effects(read,write,alloc)
+  text_at = (sizeof Res) + (vec_len cells) * 8
+  size = text_at + bytes_len text
+  block = array u8 size
+  r:Res = block + 0
+  if r == 0
+    return 0
+  end
+  r.rows = rows
+  r.width = width
+  r.changed = changed
+  r.text_at = text_at
+  r.size = size
+  mem_copy (r + (sizeof Res)) (vec_ptr cells) ((vec_len cells) * 8)
+  mem_copy (r + text_at) (bytes_ptr text) (bytes_len text)
+  return r
+
+io row_count (r:Res) # @effects(read)
+  if r == 0
+    return 0
+  end
+  return r.rows
+
+# Rows added, changed or removed by a write; rows returned by a select.
+io affected (r:Res) # @effects(read)
+  if r == 0
+    return 0
+  end
+  return r.changed
+
+# Where the (offset, length) pair of a cell is, or 0 if there is no such cell.
+io _cell (r:Res, row, i) # @effects(read)
+  if r == 0
+    return 0
+  end
+  if row < 0 || row >= r.rows || i < 0 || i >= r.width
+    return 0
+  end
+  return r + (sizeof Res) + (row * r.width + i) * 16
+
+io cell_int (r:Res, row, i) # @effects(read)
+  c = _cell r row i
+  if c == 0
+    return 0
+  end
+  return (parse_i64 (r + r.text_at + (ptr_read_i64 c 0)) (ptr_read_i64 c 8))
+
+io cell_bool (r:Res, row, i) # @effects(read)
+  c = _cell r row i
+  if c == 0
+    return 0
+  end
+  if (ptr_read_i64 c 8) != 1
+    return 0
+  end
+  return (ptr_read_u8 (r + r.text_at + (ptr_read_i64 c 0)) 0) == 't'
+
+# A new copy, so it stays valid whatever happens to the result.
+io cell_text (r:Res, row, i) # @effects(read,write,alloc)
+  b = bytes_new 16
+  c = _cell r row i
+  if c != 0
+    bytes_push b (r + r.text_at + (ptr_read_i64 c 0)) (ptr_read_i64 c 8)
+  end
+  return b
+
+test cells_are_found_and_bounded
+  cells = vec_new 8
+  text = bytes_new 32
+  bytes_push text "-42t"
+  vec_push cells 0; vec_push cells 3
+  vec_push cells 3; vec_push cells 1
+  vec_push cells 4; vec_push cells 0
+  vec_push cells 0; vec_push cells 4
+  r = prime_res_new 2 2 9 cells text
+  assert_eq (row_count r) 2
+  assert_eq (affected r) 9
+  assert_eq (cell_int r 0 0) -42
+  assert_eq (cell_bool r 0 1) 1
+  assert_eq (bytes_len (cell_text r 1 0)) 0
+  t = cell_text r 1 1
+  assert (str_eq (bytes_ptr t) (bytes_len t) "-42t")
+  assert_eq (cell_int r 2 0) 0
+  assert_eq (cell_int r 0 2) 0
+  assert_eq (cell_int r (0 - 1) 0) 0
+  assert_eq (bytes_len (cell_text r 9 9)) 0
+  assert_eq (row_count 0) 0
+end
+
+test whole_64_bit_range
+  cells = vec_new 8
+  text = bytes_new 64
+  bytes_push text "-92233720368547758089223372036854775807"
+  vec_push cells 0; vec_push cells 20
+  vec_push cells 20; vec_push cells 19
+  r = prime_res_new 1 2 0 cells text
+  top = cell_int r 0 1
+  assert_eq top 9223372036854775807
+  assert_eq (cell_int r 0 0) (0 - top - 1)
+end

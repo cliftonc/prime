@@ -1,0 +1,4 @@
+# expect 2: this table name is a word UltraLang keeps for itself: "map"
+table map
+  key int primary
+  a int

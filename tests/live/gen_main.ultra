@@ -1,0 +1,224 @@
+# Live checks of primegen's output, run by gen.sh against a throwaway Postgres.
+#   gen_main all    every generated function on fresh tables
+#   gen_main open   only open the store and print what p.error says
+use prime as p
+use ./schema/store as store
+use ./schema/projects as projects
+use ./schema/issues as issues
+
+io want (got, expected, what) # @effects(read,write,alloc,io,state,trap)
+  name:bytes = p.lit what
+  if got == expected
+    println "ok   {name}"
+    return 0
+  end
+  println "FAIL {name}: got {got}, expected {expected}"
+  return 1
+
+io want_text (got:bytes, expected:bytes, what) # @effects(read,write,alloc,io,state,trap)
+  a = bytes_ptr got
+  b = bytes_ptr expected
+  return (want (str_eq a (bytes_len got) b (bytes_len expected)) 1 what)
+
+# The keys of some rows, as "3,1,2,".
+io keys_of (found) # @effects(read,write,alloc,io,state,trap)
+  o = bytes_new 32
+  if found == 0
+    bytes_push o "query failed"
+    return o
+  end
+  rows:vec = found
+  for n 0 (vec_len rows)
+    i:issues.Issue = rows[n]
+    bytes_push_i64 o i.key
+    bytes_push_u8 o ','
+  end
+  return o
+
+io want_keys (found, expected, what) # @effects(read,write,alloc,io,state,trap)
+  return (want_text (keys_of found) (p.lit expected) what)
+
+io make (db, project, title:bytes, status, priority, urgent) # @effects(read,write,alloc,io,state,trap)
+  i:issues.Issue = issues.fresh
+  i.project = project
+  i.title = title
+  i.status = status
+  i.priority = priority
+  i.urgent = urgent
+  if issues.add db i == 0
+    return 0
+  end
+  return i.key
+
+# Save text, load it again, and find it with a filter.
+io round_trip (db, text:bytes, what) # @effects(read,write,alloc,io,state,trap)
+  bad = 0
+  i:issues.Issue = issues.fresh
+  i.project = 1
+  i.title = text
+  bad += want (issues.add db i) 1 what
+  j:issues.Issue = issues.find db i.key
+  bad += want_text j.title text what
+  found:vec = issues.all db (p.both (issues.title_is text) (issues.key_is i.key))
+  bad += want (vec_len found) 1 what
+  bad += want (issues.remove db i.key) 1 what
+  return bad
+
+io everything_works (db) # @effects(read,write,alloc,io,state,trap)
+  bad = 0
+  a:projects.Project = projects.fresh
+  a.name = p.lit "Apollo"
+  bad += want (projects.add db a) 1 "add returns 1"
+  bad += want a.key 1 "add sets the key"
+  b:projects.Project = projects.fresh
+  b.name = p.lit "Gemini"
+  bad += want (projects.add db b) 1 "second add"
+  bad += want b.key 2 "second key"
+
+  none:vec = issues.all db (p.everything)
+  bad += want (vec_len none) 0 "all on an empty table is an empty vec"
+  e0:bytes = p.error db
+  bad += want (bytes_len e0) 0 "an empty result is not an error"
+
+  bad += want (make db 1 (p.lit "one") 1 3 0) 1 "issue 1"
+  bad += want (make db 1 (p.lit "two") 2 2 1) 2 "issue 2"
+  bad += want (make db 2 (p.lit "three") 3 1 0) 3 "issue 3"
+  bad += want (make db 2 (p.lit "four") 1 2 1) 4 "issue 4"
+
+  i:issues.Issue = issues.find db 2
+  bad += want i.key 2 "find key"
+  bad += want i.project 1 "find int"
+  bad += want_text i.title (p.lit "two") "find text"
+  bad += want i.urgent 1 "find bool true"
+  j:issues.Issue = issues.find db 1
+  bad += want j.urgent 0 "find bool false"
+  bad += want (issues.find db 99) 0 "find a missing row"
+  e1:bytes = p.error db
+  bad += want (bytes_len e1) 0 "a missing row is not an error"
+
+  bad += want_keys (issues.all db (p.everything)) "1,2,3,4," "all, in key order"
+  bad += want_keys (issues.all db (issues.key_is 3)) "3," "key_is"
+  bad += want_keys (issues.all db (issues.key_not 3)) "1,2,4," "key_not"
+  bad += want_keys (issues.all db (issues.key_over 2)) "3,4," "key_over"
+  bad += want_keys (issues.all db (issues.key_under 2)) "1," "key_under"
+  bad += want_keys (issues.all db (issues.project_is 1)) "1,2," "project_is"
+  bad += want_keys (issues.all db (issues.project_not 1)) "3,4," "project_not"
+  bad += want_keys (issues.all db (issues.project_over 1)) "3,4," "project_over"
+  bad += want_keys (issues.all db (issues.project_under 2)) "1,2," "project_under"
+  bad += want_keys (issues.all db (issues.title_is (p.lit "two"))) "2," "title_is"
+  bad += want_keys (issues.all db (issues.title_not (p.lit "two"))) "1,3,4," "title_not"
+  bad += want_keys (issues.all db (issues.status_is 1)) "1,4," "status_is"
+  bad += want_keys (issues.all db (issues.status_not 1)) "2,3," "status_not"
+  bad += want_keys (issues.all db (issues.status_over 1)) "2,3," "status_over"
+  bad += want_keys (issues.all db (issues.status_under 3)) "1,2,4," "status_under"
+  bad += want_keys (issues.all db (issues.priority_is 2)) "2,4," "priority_is"
+  bad += want_keys (issues.all db (issues.priority_not 2)) "1,3," "priority_not"
+  bad += want_keys (issues.all db (issues.priority_over 1)) "1,2,4," "priority_over"
+  bad += want_keys (issues.all db (issues.priority_under 2)) "3," "priority_under"
+  bad += want_keys (issues.all db (issues.urgent_is 1)) "2,4," "urgent_is 1"
+  bad += want_keys (issues.all db (issues.urgent_is 0)) "1,3," "urgent_is 0"
+  bad += want_keys (issues.all db (issues.urgent_not 1)) "1,3," "urgent_not"
+  bad += want_keys (issues.all db (p.both (issues.status_is 1) (issues.urgent_is 1))) "4," "both"
+  bad += want_keys (issues.all db (p.either (issues.key_is 1) (p.both (issues.status_over 1) (issues.urgent_is 0)))) "1,3," "either and both nested"
+  pr:vec = projects.all db (projects.name_not (p.lit "Apollo"))
+  p0:projects.Project = pr[0]
+  bad += want p0.key 2 "a filter on the other table"
+
+  all4 = p.everything
+  bad += want_keys (issues.page db all4 (issues.by_key) 10 0) "1,2,3,4," "by_key"
+  bad += want_keys (issues.page db all4 (p.down (issues.by_key)) 10 0) "4,3,2,1," "by_key down"
+  bad += want_keys (issues.page db all4 (issues.by_project) 10 0) "1,2,3,4," "by_project"
+  bad += want_keys (issues.page db all4 (p.down (issues.by_project)) 10 0) "3,4,1,2," "by_project down"
+  bad += want_keys (issues.page db all4 (issues.by_title) 10 0) "4,1,3,2," "by_title"
+  bad += want_keys (issues.page db all4 (issues.by_status) 10 0) "1,4,2,3," "by_status"
+  bad += want_keys (issues.page db all4 (p.up (issues.by_priority)) 10 0) "3,2,4,1," "by_priority up"
+  bad += want_keys (issues.page db all4 (p.down (issues.by_urgent)) 10 0) "2,4,1,3," "by_urgent down"
+  bad += want_keys (issues.page db all4 (issues.by_key) 2 0) "1,2," "first page"
+  bad += want_keys (issues.page db all4 (issues.by_key) 2 2) "3,4," "second page"
+  bad += want_keys (issues.page db all4 (issues.by_key) 2 4) "" "past the last page"
+  bad += want_keys (issues.page db (issues.urgent_is 1) (p.down (issues.by_key)) 1 1) "2," "page with a filter"
+  bad += want (issues.page db all4 (issues.by_key) (0 - 1) 0) 0 "a negative limit fails"
+  bad += want (p.ok db) 0 "and p.ok says so"
+
+  i.title = p.lit "two, changed"
+  i.status = 9223372036854775807
+  i.priority = 0 - 5
+  i.urgent = 0
+  bad += want (issues.save db i) 1 "save"
+  k:issues.Issue = issues.find db 2
+  bad += want_text k.title (p.lit "two, changed") "save text"
+  bad += want k.status 9223372036854775807 "save the largest int"
+  bad += want k.priority (0 - 5) "save a negative int"
+  bad += want k.urgent 0 "save bool"
+  bad += want_keys (issues.all db (issues.title_is (p.lit "one"))) "1," "save left other rows alone"
+
+  i.key = 99
+  bad += want (issues.save db i) 0 "saving a missing row fails"
+  bad += want_text (p.error db) (p.lit "issues: no row with this key to save") "and names the table"
+  bad += want (issues.remove db 99) 0 "removing a missing row fails"
+  bad += want_text (p.error db) (p.lit "issues: no row with this key to remove") "and names the table"
+  bad += want (projects.remove db 1) 0 "removing a referenced row fails"
+  bad += want (make db 77 (p.lit "x") 0 0 0) 0 "adding a dangling reference fails"
+  bad += want (p.ok db) 0 "and p.ok says so"
+  bad += want (issues.remove db 4) 1 "remove"
+  bad += want (issues.find db 4) 0 "removed row is gone"
+  bad += want_keys (issues.all db all4) "1,2,3," "only that row went"
+
+  bad += round_trip db (p.lit "") "empty text"
+  bad += round_trip db (p.lit "it's; drop table issues;-- $1 \\ \"q\" %s") "quotes and SQL"
+  bad += round_trip db (p.lit "tab\tnew\nline") "control characters"
+  bad += round_trip db (p.lit "naïve é 日本 😀") "unicode"
+  long = bytes_new 200000
+  for n 0 100000
+    bytes_push_u8 long ('a' + (n % 26))
+  end
+  bad += round_trip db long "100 kB"
+  bad += want_keys (issues.all db all4) "1,2,3," "the table survived"
+
+  t = p.begin db
+  bad += want (t != 0) 1 "begin"
+  bad += want (issues.remove t 3) 1 "remove in a transaction"
+  bad += want (p.rollback t) 1 "rollback"
+  bad += want_keys (issues.all db all4) "1,2,3," "rollback restored the row"
+
+  for n 0 300
+    got = make db 1 (p.lit "bulk") 7 n 0
+    if got == 0
+      bad += want got 1 "bulk add"
+    end
+  end
+  many:vec = issues.all db (issues.status_is 7)
+  bad += want (vec_len many) 300 "300 rows"
+  total = 0
+  for n 0 (vec_len many)
+    m:issues.Issue = many[n]
+    mt:bytes = m.title
+    if m.priority == n && bytes_len mt == 4
+      total += 1
+    end
+  end
+  bad += want total 300 "each row keeps its own values"
+  return bad
+
+io main () # @effects(read,write,alloc,io,state,trap)
+  db = store.open "127.0.0.1" 54341 "prime" "prime"
+  if arg_len 0 == 4
+    good = p.ok db
+    why:bytes = p.error db
+    println "{good} {why}"
+    p.close db
+    exit 0
+  end
+  if p.ok db == 0
+    why:bytes = p.error db
+    println "FAIL store.open: {why}"
+    exit 1
+  end
+  bad = everything_works db
+  p.close db
+  println "failures {bad}"
+  if bad > 0
+    exit 1
+  end
+  println "done"
+  return 0

@@ -1,0 +1,4 @@
+# expect 4: unknown modifier; use primary or references <table>, not "null"
+table things
+  key int primary
+  name text null

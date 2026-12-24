@@ -1,0 +1,20 @@
+# name | rule that must fail | transition | guard line to delete, or old=>new; several with ;
+# Each is tried on every connection: {c} is its number, {d} the next one's.
+query_before_login | no_query_before_login | SEND | guard phase{c} == 3;guard owner{c} == who
+login_not_awaited | connecting_is_quiet | SEND | guard phase{c} == 3=>guard phase{c} == 1;guard owner{c} == who;early{c} = early{c} | (phase{c} == 1)
+release_with_open_tx | idle_has_no_tx | RELEASE | guard in_tx{c} == 0
+release_mid_query | idle_has_no_query | RELEASE | guard asked{c} == 0
+send_without_a_lease | idle_has_no_query | SEND | guard phase{c} == 3=>guard phase{c} >= 2;guard owner{c} == who=>guard owner{c} == who || owner{c} == 0
+second_caller_leases | one_caller_at_a_time | LEASE | guard phase{c} == 2
+second_caller_sends | one_caller_at_a_time | SEND | guard owner{c} == who
+second_caller_releases | one_caller_at_a_time | RELEASE | guard owner{c} == who
+reconnect_over_a_live_lease | one_caller_at_a_time | CONNECT | guard phase{c} == 0
+release_keeps_its_holder | held_only_while_leased | RELEASE | owner{c} = 0
+second_query_before_first_result | result_matches_query | SEND | guard asked{c} == 0
+result_to_wrong_query | result_matches_query | DONE | guard asked{c} == ticket
+login_on_closed_connection | closed_stays_closed | LOGIN_OK | guard phase{c} == 1=>guard phase{c} <= 1
+lease_a_closed_connection | closed_stays_closed | LEASE | guard phase{c} == 2=>guard phase{c} == 2 || phase{c} == 0
+send_on_closed_connection | closed_stays_closed | SEND | guard phase{c} == 3=>guard phase{c} == 3 || phase{c} == 0;guard owner{c} == who=>guard owner{c} == who || phase{c} == 0
+result_on_closed_connection | closed_stays_closed | DONE | guard phase{c} == 3=>guard phase{c} == 3 || phase{c} == 0;guard asked{c} == ticket=>guard asked{c} == ticket || phase{c} == 0
+close_keeps_the_transaction | closed_is_empty | CLOSE | in_tx{c} = 0
+wrong_connection_checked | one_caller_at_a_time | SEND | guard owner{c} == who=>guard owner{d} == who

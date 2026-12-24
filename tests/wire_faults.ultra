@@ -1,0 +1,246 @@
+# prime against a server that lies, stalls and hangs up. Run with wire_run.sh,
+# which starts tests/wire_server.py; the database name picks what goes wrong.
+use prime as p
+
+# UltraLang has no sleep, so wait on nothing instead.
+io _nap (ms) # @effects(read,write,alloc,io,state,trap)
+  p0 = net_poll_new
+  net_poll_wait p0 (vec_new 1) (vec_new 1) ms
+  net_poll_close p0
+  return 0
+
+io _open (name) # @effects(read,write,alloc,io,state,trap)
+  port = env_get "PRIME_FAKE_PORT"
+  if port == 0
+    return 0
+  end
+  b:bytes = port
+  return (p.connect_buf (p.lit "127.0.0.1") (parse_i64 (bytes_ptr b) (bytes_len b)) (p.lit "prime") name)
+
+io _says (db, want) # @effects(read,write,alloc,io,state,trap)
+  e:bytes = p.error db
+  w:bytes = p.lit want
+  if (mem_find (bytes_ptr e) (bytes_len e) (bytes_ptr w) (bytes_len w)) >= 0
+    return 1
+  end
+  println "    got: {e}"
+  println "    want: {w}"
+  return 0
+
+# Logging in must fail, with this in the message.
+io _refused (name, want) # @effects(read,write,alloc,io,state,trap)
+  db = _open (p.lit name)
+  good = (p.ok db) == 0 && (_says db want)
+  p.close db
+  if good == 0
+    n:bytes = p.lit name
+    println "    in {n}"
+  end
+  return good
+
+io _ask (db) # @effects(read,write,alloc,io,state,trap)
+  ps = vec_new 1
+  return (p.exec db (p.lit "select 1") ps)
+
+io _right_answer (r) # @effects(read,write,alloc,io,state,trap)
+  t:bytes = p.cell_text r 0 1
+  return r != 0 && (p.row_count r) == 1 && (p.cell_int r 0 0) == 7 && (str_eq (bytes_ptr t) (bytes_len t) "hello")
+
+# Login works, the query fails with this in the message.
+io _fails (name, want) # @effects(read,write,alloc,io,state,trap)
+  db = _open (p.lit name)
+  if (p.ok db) == 0
+    return 0
+  end
+  r = _ask db
+  good = r == 0 && (_says db want)
+  p.close db
+  if good == 0
+    n:bytes = p.lit name
+    println "    in {n}"
+  end
+  return good
+
+test a_healthy_server_works
+  db = _open (p.lit "ok")
+  assert (p.ok db)
+  for i 0 50
+    assert (_right_answer (_ask db))
+  end
+  p.close db
+end
+
+test messages_split_into_single_bytes
+  db = _open (p.lit "split")
+  assert (_right_answer (_ask db))
+  assert (_right_answer (_ask db))
+  p.close db
+  db2 = _open (p.lit "slow_login")
+  assert (_right_answer (_ask db2))
+  p.close db2
+end
+
+test passwords_are_not_supported_yet
+  assert (_refused "auth_clear" "asks for a password, which prime does not support yet")
+  assert (_refused "auth_md5" "asks for a password, which prime does not support yet")
+  assert (_refused "auth_sasl" "asks for a password, which prime does not support yet")
+  assert (_refused "auth_gss" "login method is not supported yet")
+end
+
+test bad_logins
+  assert (_refused "login_eof" "closed the connection during login")
+  assert (_refused "login_cut" "closed the connection during login")
+  assert (_refused "login_http" "malformed message")
+  assert (_refused "login_error" "no such role (SQLSTATE 28000)")
+  assert (_refused "login_huge" "malformed message")
+  assert (_refused "login_short" "malformed message")
+  assert (_refused "login_no_auth" "malformed login reply")
+  assert (_refused "login_early_rows" "unexpected message during login")
+  assert (_refused "login_in_tx" "malformed login reply")
+  assert (_refused "login_bad_error" "malformed error")
+end
+
+test a_silent_server_times_out
+  assert (_refused "login_silent" "did not answer in time")
+end
+
+test disconnects
+  assert (_fails "drop" "connection lost before the answer")
+  assert (_fails "drop_mid_row" "connection lost before the answer")
+  assert (_fails "drop_before_ready" "connection lost before the answer")
+  assert (_fails "fatal" "terminating connection (SQLSTATE 57P01)")
+end
+
+test malformed_answers
+  assert (_fails "cell_too_long" "malformed row")
+  assert (_fails "cell_negative" "malformed row")
+  assert (_fails "row_trailing" "malformed row")
+  assert (_fails "row_no_cells" "malformed row")
+  assert (_fails "row_widths" "different column counts")
+  assert (_fails "huge" "16 MB limit")
+  assert (_fails "over_limit" "16 MB limit")
+  assert (_fails "short_length" "malformed message")
+  assert (_fails "garbage" "malformed message")
+  assert (_fails "no_result" "malformed reply")
+  assert (_fails "bad_status" "malformed reply")
+  assert (_fails "bad_ready" "malformed reply")
+  assert (_fails "bad_tag_text" "malformed reply")
+  assert (_fails "two_results" "malformed reply")
+  assert (_fails "row_after_error" "row out of order")
+  assert (_fails "bad_error" "malformed error")
+  assert (_fails "copy" "COPY is not supported")
+  assert (_fails "null" "contains NULL")
+end
+
+test notices_are_ignored
+  db = _open (p.lit "notices")
+  assert (_right_answer (_ask db))
+  assert (_right_answer (_ask db))
+  p.close db
+end
+
+# The next query must notice, open a new connection and work.
+test idle_connections_that_closed_are_replaced
+  db = _open (p.lit "closes_after")
+  assert (_right_answer (_ask db))
+  _nap 50
+  assert (_right_answer (_ask db))
+  p.close db
+  db2 = _open (p.lit "goodbye")
+  assert (_right_answer (_ask db2))
+  _nap 50
+  assert (_right_answer (_ask db2))
+  p.close db2
+end
+
+test an_answer_nobody_asked_for_is_never_used
+  db = _open (p.lit "extra_answer")
+  for i 0 10
+    assert (_right_answer (_ask db))
+    _nap 5
+  end
+  p.close db
+end
+
+test a_transaction_dies_with_its_connection
+  db = _open (p.lit "tx_drop")
+  t = p.begin db
+  assert (t != 0)
+  assert_eq (_ask t) 0
+  assert (_says t "connection lost")
+  assert_eq (_ask t) 0
+  assert (_says t "was undone")
+  assert_eq (p.commit t) 0
+  assert_eq (p.rollback t) 0
+  p.close db
+end
+
+# The first commit's answer never comes, so prime must not claim success.
+test a_commit_cut_off_is_not_reported_as_saved
+  db = _open (p.lit "tx_drop")
+  t = p.begin db
+  assert (t != 0)
+  assert_eq (p.commit t) 0
+  assert (_says db "may or may not have run")
+  assert_eq (p.commit t) 0
+  p.close db
+end
+
+test large_values_reach_a_slow_reader_whole
+  db = _open (p.lit "slow_read")
+  big = bytes_new 16
+  for i 0 800000
+    bytes_push big "0123456789"
+  end
+  ps = vec_new 1
+  p.param_text ps big
+  r = p.exec db (p.lit "select $1") ps
+  assert_eq (p.cell_int r 0 0) (8000000 + 12)
+  for i 0 900000
+    bytes_push big "0123456789"
+  end
+  assert_eq (p.exec db (p.lit "select $1") ps) 0
+  assert (_says db "16 MB message limit")
+  assert ((p.exec db (p.lit "select") (vec_new 1)) != 0)
+  p.close db
+end
+
+io _fuzz (prefix, seed) # @effects(read,write,alloc,io,state,trap)
+  name = p.lit prefix
+  bytes_push_i64 name seed
+  db = _open name
+  r = _ask db
+  n = p.row_count r
+  for i 0 n
+    p.cell_int r i 0
+    p.cell_text r i 1
+  end
+  # Whatever happened, a failure must come with a reason.
+  e:bytes = p.error db
+  good = (r != 0) || (bytes_len e) > 0
+  p.close db
+  return good
+
+test damaged_logins_never_crash
+  for s 0 300
+    assert (_fuzz "fuzzlogin" s)
+  end
+end
+
+test damaged_answers_never_crash
+  for s 0 700
+    assert (_fuzz "fuzz" s)
+  end
+end
+
+test nothing_is_listening
+  db = p.connect "127.0.0.1" 1 "prime" "prime"
+  assert_eq (p.ok db) 0
+  assert (_says db "could not connect")
+  assert_eq (_ask db) 0
+  bad = p.connect "127.0.0.1" 99999 "prime" "prime"
+  assert_eq (p.ok bad) 0
+  none = p.connect "" 1 "prime" "prime"
+  assert (_says none "cannot be empty")
+  p.close db
+end

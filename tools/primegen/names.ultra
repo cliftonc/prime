@@ -1,0 +1,117 @@
+# Which names a declaration may use, and the names derived from them.
+
+io name_shape (w:bytes) # @effects(read)
+  n = bytes_len w
+  if n == 0 || n > 63
+    return 0
+  end
+  for i 0 n
+    c = w[i]
+    lower = c >= 'a' && c <= 'z'
+    other = c == '_' || (c >= '0' && c <= '9')
+    if lower == 0 && (i == 0 || other == 0)
+      return 0
+    end
+  end
+  return 1
+
+io title_shape (w:bytes) # @effects(read)
+  n = bytes_len w
+  if n == 0 || n > 60
+    return 0
+  end
+  for i 0 n
+    c = w[i]
+    upper = c >= 'A' && c <= 'Z'
+    other = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+    if upper == 0 && (i == 0 || other == 0)
+      return 0
+    end
+  end
+  return 1
+
+io ends (w:bytes, s) # @effects(read)
+  k = mem_find_u8 s 64 0
+  n = bytes_len w
+  if n <= k
+    return 0
+  end
+  return (mem_eq ((bytes_ptr w) + (n - k)) s k)
+
+# issues -> issue, categories -> category, boxes -> box. Words this gets wrong
+# need the explicit form: table news as News.
+io singular_len (w:bytes) # @effects(read)
+  n = bytes_len w
+  if ends w "ss" == 1 || ends w "us" == 1 || ends w "is" == 1
+    return n
+  end
+  if ends w "sses" == 1 || ends w "xes" == 1 || ends w "ches" == 1 || ends w "shes" == 1
+    return (n - 2)
+  end
+  if ends w "s" == 1
+    return (n - 1)
+  end
+  return n
+
+# order_items -> OrderItem
+io title_of (w:bytes) # @effects(read,write,alloc)
+  one = bytes_new 64
+  if ends w "ies" == 1
+    bytes_push one (bytes_ptr w) ((bytes_len w) - 3)
+    bytes_push_u8 one 'y'
+  else
+    bytes_push one (bytes_ptr w) (singular_len w)
+  end
+  o = bytes_new 64
+  up = 1
+  for i 0 (bytes_len one)
+    c = one[i]
+    if c == '_'
+      up = 1
+    else
+      if up == 1 && c >= 'a' && c <= 'z'
+        c = c - 32
+      end
+      bytes_push_u8 o c
+      up = 0
+    end
+  end
+  return o
+
+# spaced is a literal such as " a b c ".
+io listed (w:bytes, spaced) # @effects(read,write,alloc)
+  k = bytes_new 72
+  bytes_push_u8 k ' '
+  bytes_push k w
+  bytes_push_u8 k ' '
+  hit = mem_find spaced (mem_find_u8 spaced 65536 0) (bytes_ptr k) (bytes_len k)
+  return (hit >= 0)
+
+# These lists were found by generating a module for every word in the compiler,
+# its specification and its source, then building and running code that uses it.
+# tests/gen/names.py checks that every word not listed here works.
+
+# A table's name is its module's name in app code. After one of these words
+# UltraLang reads "word.find" as something else: usually an error, but errdefer
+# compiles and then runs the wrong code.
+io table_is_builtin (w:bytes) # @effects(read,write,alloc)
+  return (listed w " abs actor_id actor_ref add alloc and array assert assert_eq assert_ne atomic_fence atomic_store_i64 atomic_store_u32 break bswap bytes call const_get const_len const_str_len const_str_ptr consume continue defer div divz elif else end eq errdefer fiber_new fiber_result fiber_step for for_lines ge gt guard if io_call le linear lt map match max min mod mul ne neg new not offsetof or pcall pmatch pmatch_env print print_i64 println probe psend reg_get reg_set rem ret return rotr sel shl shr sizeof slice sub then uge ugt ule ult use ushr vec view while xor ")
+
+# "p" is prime itself in app code, store.ultra is ours, and Postgres looks in
+# pg_catalog before it looks at the tables here.
+io table_is_taken (w:bytes) # @effects(read,write,alloc)
+  if bytes_len w >= 3 && w[0] == 'p' && w[1] == 'g' && w[2] == '_'
+    return 1
+  end
+  return (listed w " p store ")
+
+# "if x.then" and "if x.if then" do not parse.
+io column_is_builtin (w:bytes) # @effects(read,write,alloc)
+  return (listed w " if then ")
+
+# Columns every Postgres table already has.
+io column_is_taken (w:bytes) # @effects(read,write,alloc)
+  return (listed w " ctid xmin xmax cmin cmax tableoid ")
+
+io title_is_builtin (w:bytes) # @effects(read,write,alloc)
+  return (listed w " ActorRef Bytes ")

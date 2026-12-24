@@ -1,0 +1,5 @@
+# expect 5: this column is declared twice: "name"
+table things
+  key int primary
+  name text
+  name int

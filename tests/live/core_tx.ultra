@@ -1,0 +1,158 @@
+# Transactions, stale handles and lost connections on a real Postgres.
+use prime as p
+use ./core_util
+
+test failures_leave_the_connection_usable
+  db = live_open
+  assert (live_fresh db "core_x")
+  assert (live_refused db "selekt 1" "SQLSTATE 42601")
+  assert_eq (p.ok db) 0
+  assert (live_refused db "select 1/0" "division by zero (SQLSTATE 22012)")
+  assert (live_refused db "select 1; select 2" "SQLSTATE 42601")
+  assert (live_refused db "select null" "contains NULL")
+  assert (live_refused db "copy core_x to stdout" "COPY is not supported")
+  assert (live_run db "select 1")
+  assert (p.ok db)
+  assert_eq (bytes_len (p.error db)) 0
+  assert_eq (p.row_count (live_run db "")) 0
+  assert_eq (p.affected (live_run db "delete from core_x")) 0
+  p.fail db "my own reason"
+  assert_eq (p.ok db) 0
+  assert (live_says db "my own reason")
+  p.close db
+end
+
+test commit_keeps_and_rollback_undoes
+  db = live_open
+  assert (live_fresh db "core_x")
+  t = p.begin db
+  assert (live_put t "core_x" 1 1 (p.lit "a"))
+  assert_eq (live_count t "core_x") 1
+  assert_eq (live_count db "core_x") 0
+  assert_eq (p.commit t) 1
+  assert_eq (live_count db "core_x") 1
+  u = p.begin db
+  assert (live_put u "core_x" 2 1 (p.lit "b"))
+  assert_eq (p.rollback u) 1
+  assert_eq (live_count db "core_x") 1
+  p.close db
+end
+
+test a_failed_transaction_cannot_commit
+  db = live_open
+  assert (live_fresh db "core_x")
+  t = p.begin db
+  assert (live_put t "core_x" 1 1 (p.lit "a"))
+  assert (live_refused t "select nope" "does not exist")
+  assert (live_refused t "select 1" "SQLSTATE 25P02")
+  assert_eq (p.commit t) 0
+  assert (live_says t "rolled back")
+  assert_eq (live_count db "core_x") 0
+  p.close db
+end
+
+test ended_handles_are_refused
+  db = live_open
+  assert (live_fresh db "core_x")
+  t = p.begin db
+  assert (p.commit t)
+  assert_eq (live_put t "core_x" 1 1 (p.lit "a")) 0
+  assert (live_says t "already ended")
+  # The same connection, leased again an even and an odd number of times.
+  u = p.begin db
+  assert_eq (live_put t "core_x" 1 1 (p.lit "a")) 0
+  assert_eq (p.commit t) 0
+  assert_eq (p.rollback t) 0
+  assert (p.rollback u)
+  w = p.begin db
+  assert_eq (live_put t "core_x" 1 1 (p.lit "a")) 0
+  assert_eq (live_put u "core_x" 1 1 (p.lit "a")) 0
+  assert (live_put w "core_x" 1 1 (p.lit "a"))
+  assert (p.commit w)
+  assert_eq (live_count db "core_x") 1
+  p.close db
+end
+
+test transaction_words_cannot_get_around_the_rules
+  db = live_open
+  assert (live_fresh db "core_x")
+  assert (live_refused db "begin" "use begin instead")
+  assert (live_run db "select 1")
+  t = p.begin db
+  assert (live_put t "core_x" 1 1 (p.lit "a"))
+  assert (live_run t "commit")
+  assert (live_refused t "select 1" "already ended")
+  assert_eq (p.commit t) 0
+  assert_eq (live_count db "core_x") 1
+  assert_eq (p.commit db) 0
+  assert (live_says db "not a transaction")
+  p.close db
+end
+
+test eight_connections_and_no_more
+  db = live_open
+  held = vec_new 8
+  for i 0 8
+    t = p.begin db
+    assert (t != 0)
+    vec_push held t
+  end
+  assert_eq (p.begin db) 0
+  assert (live_says db "all 8 connections are busy")
+  assert_eq (p.exec db (p.lit "select 1") (vec_new 1)) 0
+  for a 0 8
+    pid_a = p.cell_int (live_run held[a] "select pg_backend_pid()") 0 0
+    for b 0 a
+      assert_ne pid_a (p.cell_int (live_run held[b] "select pg_backend_pid()") 0 0)
+    end
+  end
+  assert_eq (p.begin held[0]) 0
+  assert (live_says db "already in a transaction")
+  assert (p.rollback held[3])
+  assert (live_run db "select 1")
+  p.close db
+  assert_eq (p.exec held[0] (p.lit "select 1") (vec_new 1)) 0
+  assert_eq (p.commit held[7]) 0
+  assert_eq (p.exec db (p.lit "select 1") (vec_new 1)) 0
+  assert (live_says db "closed")
+  again = live_open
+  assert (live_run again "select 1")
+  p.close again
+end
+
+test a_killed_backend_mid_transaction
+  db = live_open
+  assert (live_fresh db "core_x")
+  t = p.begin db
+  assert (live_put t "core_x" 1 1 (p.lit "a"))
+  ps = vec_new 1
+  p.param_int ps (p.cell_int (live_run t "select pg_backend_pid()") 0 0)
+  assert (p.exec db (p.lit "select pg_terminate_backend($1::int)") ps)
+  live_nap 200
+  assert_eq (live_put t "core_x" 2 1 (p.lit "b")) 0
+  assert (live_says t "closed")
+  assert_eq (p.commit t) 0
+  assert_eq (live_count db "core_x") 0
+  p.close db
+end
+
+test a_killed_idle_backend_is_replaced
+  db = live_open
+  other = live_open
+  ps = vec_new 1
+  p.param_int ps (p.cell_int (live_run db "select pg_backend_pid()") 0 0)
+  assert (p.exec other (p.lit "select pg_terminate_backend($1::int)") ps)
+  live_nap 200
+  assert (live_run db "select 1")
+  p.close db
+  p.close other
+end
+
+test unknown_users_and_databases
+  b:bytes = env_get "PRIME_TEST_PORT"
+  port = parse_i64 (bytes_ptr b) (bytes_len b)
+  x = p.connect "127.0.0.1" port "nobody" "prime"
+  assert (live_says x "SQLSTATE 28000")
+  y = p.connect "localhost" port "prime" "missing"
+  assert (live_says y "SQLSTATE 3D000")
+end

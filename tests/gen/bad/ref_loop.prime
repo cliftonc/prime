@@ -1,0 +1,7 @@
+# expect 7: references form a loop, so no first row could ever be added: "things"
+table things
+  key int primary
+  other int references others
+table others
+  key int primary
+  thing int references things

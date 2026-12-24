@@ -1,0 +1,4 @@
+# expect 4: this column name is a word UltraLang keeps for itself: "then"
+table things
+  key int primary
+  then text

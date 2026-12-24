@@ -1,0 +1,4 @@
+# expect 2: this table name is reserved by Postgres or prime: "pg_class"
+table pg_class
+  key int primary
+  a int

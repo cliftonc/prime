@@ -1,0 +1,352 @@
+# Reading and checking declarations. Every problem stops the program through
+# fail_at, which prints "file:line: message".
+use ./names
+
+struct Table (name, title, line, cols, key, state)
+struct Col (name, kind, line, target, primary)
+
+# kinds: 1 int, 2 bool, 3 text
+
+# extra is a bytes handle shown in quotes after the message, or 0.
+io fail_at (path:bytes, line, msg, extra) # @effects(read,write,alloc,io,trap)
+  o = bytes_new 256
+  bytes_push o path
+  if line > 0
+    bytes_push_u8 o ':'
+    bytes_push_i64 o line
+  end
+  bytes_push o ": "
+  put_lit o msg
+  if extra != 0
+    x:bytes = extra
+    bytes_push o " \""
+    bytes_push o x
+    bytes_push o "\""
+  end
+  bytes_push_u8 o '\n'
+  io_write 2 o
+  exit 1
+
+io put_lit (o:bytes, s) # @effects(read,write,alloc)
+  bytes_push o s (mem_find_u8 s 65536 0)
+  return 0
+
+io same (a:bytes, b:bytes) # @effects(read)
+  return (str_eq (bytes_ptr a) (bytes_len a) (bytes_ptr b) (bytes_len b))
+
+io is_word (a:bytes, s) # @effects(read)
+  return (str_eq (bytes_ptr a) (bytes_len a) s (mem_find_u8 s 4096 0))
+
+# Split one line into words, dropping anything after "#".
+io split_words (p, n) # @effects(read,write,alloc)
+  out = vec_new 8
+  i = 0
+  while i < n
+    c = ptr_read_u8 p i
+    if c == '#'
+      return out
+    end
+    if c == ' ' || c == '\t' || c == '\r'
+      i += 1
+    else
+      w = bytes_new 32
+      going = 1
+      while going == 1
+        bytes_push_u8 w c
+        i += 1
+        if i >= n
+          going = 0
+        else
+          c = ptr_read_u8 p i
+          if c == ' ' || c == '\t' || c == '\r' || c == '#'
+            going = 0
+          end
+        end
+      end
+      vec_push out w
+    end
+  end
+  return out
+
+io need_name (path:bytes, line, w:bytes, what) # @effects(read,write,alloc,io,trap)
+  if name_shape w == 0
+    fail_at path line "invalid name; use a lowercase letter, then lowercase letters, digits or _ (63 at most):" w
+  end
+  if what == 1
+    if table_is_builtin w == 1
+      fail_at path line "this table name is a word UltraLang keeps for itself:" w
+    end
+    if table_is_taken w == 1
+      fail_at path line "this table name is reserved by Postgres or prime:" w
+    end
+  else
+    if column_is_builtin w == 1
+      fail_at path line "this column name is a word UltraLang keeps for itself:" w
+    end
+    if column_is_taken w == 1
+      fail_at path line "Postgres already has a column with this name in every table:" w
+    end
+  end
+  return 0
+
+io read_table (path:bytes, line, ws:vec) # @effects(read,write,alloc,io,trap)
+  n = vec_len ws
+  if n != 2 && n != 4
+    fail_at path line "expected: table <name>, or: table <name> as <Struct>" 0
+  end
+  name:bytes = ws[1]
+  need_name path line name 1
+  t:Table = alloc Table
+  t.name = name
+  t.line = line
+  t.cols = vec_new 8
+  t.key = 0
+  t.state = 0
+  if n == 4
+    mid:bytes = ws[2]
+    if is_word mid "as" == 0
+      fail_at path line "expected \"as\" but found" mid
+    end
+    title:bytes = ws[3]
+    if title_shape title == 0
+      fail_at path line "invalid struct name; use a capital letter, then letters or digits (60 at most):" title
+    end
+    t.title = title
+  else
+    t.title = title_of name
+  end
+  made:bytes = t.title
+  if title_is_builtin made == 1
+    fail_at path line "this struct name is a word UltraLang keeps for itself:" made
+  end
+  return t
+
+io read_col (path:bytes, line, ws:vec, t:Table) # @effects(read,write,alloc,io,trap)
+  n = vec_len ws
+  name:bytes = ws[0]
+  need_name path line name 2
+  cols:vec = t.cols
+  for i 0 (vec_len cols)
+    old:Col = cols[i]
+    seen:bytes = old.name
+    if same seen name == 1
+      fail_at path line "this column is declared twice:" name
+    end
+  end
+  if n < 2
+    fail_at path line "this column has no type; use int, bool or text:" name
+  end
+  c:Col = alloc Col
+  c.name = name
+  c.line = line
+  c.target = 0
+  c.primary = 0
+  c.kind = 0
+  ty:bytes = ws[1]
+  if is_word ty "int" == 1
+    c.kind = 1
+  end
+  if is_word ty "bool" == 1
+    c.kind = 2
+  end
+  if is_word ty "text" == 1
+    c.kind = 3
+  end
+  if c.kind == 0
+    fail_at path line "unknown type; use int, bool or text, not" ty
+  end
+  if n > 2
+    m:bytes = ws[2]
+    if is_word m "primary" == 1
+      if n > 3
+        extra:bytes = ws[3]
+        fail_at path line "nothing may follow primary; found" extra
+      end
+      if c.kind != 1
+        fail_at path line "a primary key must be an int:" name
+      end
+      if t.key != 0
+        fail_at path line "this table already has a primary key; remove primary from" name
+      end
+      c.primary = 1
+      t.key = c
+    elif is_word m "references" == 1
+      if n < 4
+        fail_at path line "references needs a table name after it" 0
+      end
+      if n > 4
+        extra:bytes = ws[4]
+        fail_at path line "nothing may follow the referenced table; found" extra
+      end
+      if c.kind != 1
+        fail_at path line "a reference must be an int:" name
+      end
+      c.target = ws[3]
+    else
+      fail_at path line "unknown modifier; use primary or references <table>, not" m
+    end
+  end
+  vec_push cols c
+  return 0
+
+io parse_tables (path:bytes, src:bytes) # @effects(read,write,alloc,io,trap)
+  out = vec_new 8
+  cur = 0
+  line = 0
+  if mem_find_u8 (bytes_ptr src) (bytes_len src) 0 >= 0
+    fail_at path 0 "this file is not text" 0
+  end
+  for_lines p l in src
+    line += 1
+    ws:vec = split_words p l
+    if vec_len ws > 0
+      c0 = ptr_read_u8 p 0
+      indented = 0
+      if c0 == ' ' || c0 == '\t'
+        indented = 1
+      end
+      first:bytes = ws[0]
+      if indented == 0
+        if is_word first "table" == 0
+          fail_at path line "expected a table line, or an indented column, but found" first
+        end
+        t:Table = read_table path line ws
+        nm:bytes = t.name
+        for i 0 (vec_len out)
+          old:Table = out[i]
+          seen:bytes = old.name
+          if same seen nm == 1
+            fail_at path line "this table is declared twice:" nm
+          end
+        end
+        vec_push out t
+        cur = t
+      else
+        if cur == 0
+          fail_at path line "a column must come after a table line; found" first
+        end
+        read_col path line ws cur
+      end
+    end
+  end
+  if vec_len out == 0
+    fail_at path 0 "no tables declared" 0
+  end
+  return out
+
+io find_table (tables:vec, name:bytes) # @effects(read)
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    seen:bytes = t.name
+    if same seen name == 1
+      return t
+    end
+  end
+  return 0
+
+# Two columns can ask for one function: "by_a" and "a_is" both make by_a_is.
+io claim (path:bytes, c:Col, taken, z) # @effects(read,write,alloc,io,trap)
+  made = bytes_new 72
+  if z == 0
+    bytes_push made "by_"
+  end
+  bytes_push made c.name
+  if z != 0
+    put_lit made z
+  end
+  if map_has taken made == 1
+    fail_at path c.line "another column already generates the function" made
+  end
+  map_set_i64 taken made 1
+  return 0
+
+io claim_columns (path:bytes, t:Table) # @effects(read,write,alloc,io,trap)
+  taken = map_new
+  cols:vec = t.cols
+  for i 0 (vec_len cols)
+    c:Col = cols[i]
+    claim path c taken "_is"
+    claim path c taken "_not"
+    if c.kind == 1
+      claim path c taken "_over"
+      claim path c taken "_under"
+    end
+    claim path c taken 0
+  end
+  return 0
+
+# Depth first: a table is placed after everything it references.
+io place (path:bytes, tables:vec, ordered:vec, t:Table) # @effects(read,write,alloc,io,trap)
+  t.state = 1
+  cols:vec = t.cols
+  for i 0 (vec_len cols)
+    c:Col = cols[i]
+    if c.target != 0
+      tn:bytes = c.target
+      u:Table = find_table tables tn
+      if u == 0
+        fail_at path c.line "references a table that is not declared:" tn
+      end
+      if u.state == 1
+        fail_at path c.line "references form a loop, so no first row could ever be added:" tn
+      end
+      if u.state == 0
+        place path tables ordered u
+      end
+    end
+  end
+  t.state = 2
+  vec_push ordered t
+  return 0
+
+io check_tables (path:bytes, tables:vec) # @effects(read,write,alloc,io,trap)
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    name:bytes = t.name
+    cols:vec = t.cols
+    if t.key == 0
+      fail_at path t.line "this table needs one column marked int primary:" name
+    end
+    if vec_len cols < 2
+      fail_at path t.line "this table has nothing but a primary key:" name
+    end
+    shape:bytes = shape_of t
+    if bytes_len shape > 4000
+      fail_at path t.line "this table has too many columns for prime to check:" name
+    end
+    claim_columns path t
+  end
+  ordered = vec_new 8
+  for i 0 (vec_len tables)
+    t:Table = tables[i]
+    if t.state == 0
+      place path tables ordered t
+    end
+  end
+  return ordered
+
+io put_kind (o:bytes, k) # @effects(read,write,alloc)
+  if k == 1
+    bytes_push o "int"
+  elif k == 2
+    bytes_push o "bool"
+  else
+    bytes_push o "text"
+  end
+  return 0
+
+# "key:int,name:text", the form p.check_table compares with the database.
+io shape_of (t:Table) # @effects(read,write,alloc)
+  o = bytes_new 128
+  cols:vec = t.cols
+  for i 0 (vec_len cols)
+    c:Col = cols[i]
+    cn:bytes = c.name
+    if i > 0
+      bytes_push_u8 o ','
+    end
+    bytes_push o cn
+    bytes_push_u8 o ':'
+    put_kind o c.kind
+  end
+  return o

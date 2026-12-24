@@ -1,0 +1,104 @@
+# What an issue's status may do.
+#
+#   1 open  <->  2 doing  <->  3 done
+#
+# One step at a time, in either direction. Going back is allowed: work gets put
+# down (doing -> open) and finished work turns out not to be (done -> doing).
+# Skipping is not: open -> done and done -> open both go through doing. Staying
+# put is not a move. A new issue is always open.
+#
+# This is the code that runs, not a model beside it. To move an issue, the
+# request handler puts its saved status on the desk with PICK_UP, asks MOVE, and
+# saves what is on the desk afterwards. If MOVE answers 0, nothing is saved.
+# `ultra check` tries every order of these four transitions.
+#
+#   desk  status of the issue being handled, 0 when none
+#   was   its status before the last move, 0 when it has not moved
+#   born  1 while the issue on the desk is a new one that has not moved
+state Tracker
+reg desk 0..3 0
+reg was 0..3 0
+reg born 0..1 0
+
+inv one_step_at_a_time expr was == 0 || desk - was == 1 || was - desk == 1
+inv new_issues_start_open expr born == 0 || desk == 1
+inv empty_desk_is_clean expr desk != 0 || (was == 0 && born == 0)
+
+# Take an issue that is already saved. The range on a parameter says what the
+# checker tries; the guards are what refuse a bad number when the app runs.
+tx PICK_UP (status:1..3) # @effects(state)
+  guard desk == 0
+  guard status >= 1 && status <= 3
+  desk = status
+  1
+
+# Start a new issue.
+tx NEW () # @effects(state)
+  guard desk == 0
+  desk = 1
+  born = 1
+  1
+
+tx MOVE (to:1..3) # @effects(state)
+  guard desk != 0
+  guard to >= 1 && to <= 3
+  guard to - desk == 1 || desk - to == 1
+  was = desk
+  desk = to
+  born = 0
+  1
+
+# Always answers 1, so the desk can be cleared whatever happened before.
+tx PUT_DOWN () # @effects(state)
+  desk = 0
+  was = 0
+  born = 0
+  1
+
+# The status to save.
+io on_desk () # @effects(state)
+  return (reg_get desk)
+
+# The views ask this which buttons to draw. It asks MOVE, so a button is only
+# offered if the move behind it would be accepted.
+io may_move (status, to) # @effects(state)
+  PUT_DOWN
+  if (PICK_UP status) == 0
+    return 0
+  end
+  answer = MOVE to
+  PUT_DOWN
+  return answer
+
+test every_pair_of_statuses
+  for a 0 5
+    for b 0 5
+      real = a >= 1 && a <= 3 && b >= 1 && b <= 3
+      step = a - b == 1 || b - a == 1
+      assert_eq (may_move a b) (real && step)
+    end
+  end
+  assert_eq (may_move 1 2) 1
+  assert_eq (may_move 2 3) 1
+  assert_eq (may_move 2 1) 1
+  assert_eq (may_move 3 2) 1
+  assert_eq (may_move 1 3) 0
+  assert_eq (may_move 3 1) 0
+end
+
+test a_move_changes_the_desk_and_a_refusal_does_not
+  # Nothing on the desk, so nothing to move.
+  assert_eq (MOVE 1) 0
+  assert_eq (PICK_UP 1) 1
+  assert_eq (MOVE 3) 0
+  assert_eq (on_desk) 1
+  assert_eq (MOVE 2) 1
+  assert_eq (on_desk) 2
+  assert_eq (PICK_UP 3) 0
+  assert_eq (on_desk) 2
+end
+
+test a_new_issue_is_open
+  assert_eq (NEW) 1
+  assert_eq (on_desk) 1
+end

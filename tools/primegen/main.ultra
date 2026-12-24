@@ -1,0 +1,33 @@
+# primegen <tables.prime> <outdir>
+#
+# Turns table declarations into one Ultra module per table, store.ultra and
+# schema.sql. Everything is read and checked, then built in memory, before the
+# first file is written, so a bad declaration never leaves half an output.
+use ./parse
+use ./emit
+
+io usage_exit () # @effects(read,io,trap)
+  io_write 2 "usage: primegen <tables.prime> <outdir>\n"
+  exit 2
+
+io main () # @effects(read,write,alloc,io,trap)
+  given = arg_count
+  if given != 2
+    usage_exit
+  end
+  path = bytes_new 256
+  bytes_push path (arg_ptr 0) (arg_len 0)
+  dir = bytes_new 256
+  bytes_push dir (arg_ptr 1) (arg_len 1)
+  if bytes_len path == 0 || bytes_len dir == 0
+    usage_exit
+  end
+  src:bytes = file_read path
+  if src == 0
+    fail_at path 0 "cannot read this file" 0
+  end
+  tables:vec = parse_tables path src
+  ordered:vec = check_tables path tables
+  write_all path dir tables ordered
+  println "primegen: {vec_len tables} tables -> {dir}"
+  return 0

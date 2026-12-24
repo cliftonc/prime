@@ -1,0 +1,95 @@
+# Does each connection number reach its own transitions, and no others?
+# The proof covers the transitions; this covers the table that picks one.
+use ../lib/prime/pool
+
+# Everything visible about every connection, as one number.
+io _picture () # @effects(state)
+  all = 0
+  for c 0 (POOL_SIZE)
+    all = all * 8 + (POOL_PHASE c) * 2 + (POOL_IN_TX c)
+  end
+  return all
+
+# What the picture should be if only connection c is at phase and in_tx.
+io _expected (c, phase, in_tx) # @effects(pure)
+  all = 0
+  for i 0 (POOL_SIZE)
+    all = all * 8
+    if i == c
+      all += phase * 2 + in_tx
+    end
+  end
+  return all
+
+test each_number_moves_only_its_own_connection
+  assert_eq (POOL_SIZE) 8
+  for c 0 8
+    assert_eq _picture 0
+    assert_eq (POOL_CONNECT c) 1
+    assert_eq _picture (_expected c 1 0)
+    assert_eq (POOL_LOGIN_OK c) 1
+    assert_eq _picture (_expected c 2 0)
+    assert_eq (POOL_LEASE c 2) 1
+    assert_eq _picture (_expected c 3 0)
+    assert_eq (POOL_SEND c 1 1) 0
+    assert_eq (POOL_SEND c 2 1) 1
+    assert_eq (POOL_DONE c 2 1) 0
+    assert_eq (POOL_DONE c 1 1) 1
+    assert_eq _picture (_expected c 3 1)
+    assert_eq (POOL_RELEASE c 2) 0
+    assert_eq (POOL_SEND c 2 2) 1
+    assert_eq (POOL_RELEASE c 2) 0
+    assert_eq (POOL_DONE c 2 0) 1
+    assert_eq (POOL_RELEASE c 1) 0
+    assert_eq (POOL_RELEASE c 2) 1
+    assert_eq _picture (_expected c 2 0)
+    assert_eq (POOL_CLOSE c) 1
+  end
+end
+
+test all_connections_work_side_by_side
+  for c 0 8
+    assert_eq (POOL_CONNECT c) 1
+    assert_eq (POOL_LOGIN_OK c) 1
+    assert_eq (POOL_LEASE c (1 + c % 2)) 1
+    assert_eq (POOL_SEND c (1 + c % 2) (1 + c % 2)) 1
+  end
+  for d 0 8
+    assert_eq (POOL_DONE d (2 - d % 2) 0) 0
+    assert_eq (POOL_DONE d (1 + d % 2) 0) 1
+    assert_eq (POOL_RELEASE d (1 + d % 2)) 1
+  end
+end
+
+test refused_at_the_wrong_time
+  assert_eq (POOL_SEND 0 1 1) 0
+  assert_eq (POOL_CLOSE 0) 0
+  POOL_CONNECT 0
+  assert_eq (POOL_CONNECT 0) 0
+  assert_eq (POOL_SEND 0 1 1) 0
+  POOL_LOGIN_OK 0
+  assert_eq (POOL_SEND 0 1 1) 0
+  POOL_LEASE 0 1
+  assert_eq (POOL_LEASE 0 2) 0
+  assert_eq (POOL_SEND 0 1 1) 1
+  assert_eq (POOL_SEND 0 1 2) 0
+  POOL_CLOSE 0
+  assert_eq (POOL_SEND 0 1 1) 0
+  assert_eq (POOL_LEASE 0 1) 0
+  assert_eq (POOL_LOGIN_OK 0) 0
+  assert_eq (POOL_DONE 0 1 0) 0
+  assert_eq (POOL_RELEASE 0 1) 0
+end
+
+test numbers_out_of_range_are_refused
+  assert_eq (POOL_CONNECT 8) 0
+  assert_eq (POOL_CONNECT (0 - 1)) 0
+  POOL_CONNECT 7
+  POOL_LOGIN_OK 7
+  assert_eq (POOL_LEASE 7 3) 0
+  assert_eq (POOL_LEASE 7 0) 0
+  POOL_LEASE 7 1
+  assert_eq (POOL_SEND 7 1 3) 0
+  POOL_SEND 7 1 1
+  assert_eq (POOL_DONE 7 1 2) 0
+end

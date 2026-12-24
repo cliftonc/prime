@@ -1,0 +1,5 @@
+# expect 5: a reference must be an int: "owner"
+table things
+  key int primary
+  name text
+  owner text references things

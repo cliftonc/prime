@@ -1,0 +1,4 @@
+# expect 2: expected: table <name>, or: table <name> as <Struct>
+table things Thing
+  key int primary
+  a int

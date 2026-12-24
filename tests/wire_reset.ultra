@@ -1,0 +1,38 @@
+# The server resets the connection while prime is still sending a large value.
+#
+# wire_run.sh starts this with SIGPIPE ignored. Without that, UltraLang gives
+# prime no way to survive every such reset; see _send in lib/prime/wire.ultra.
+use prime as p
+
+io _open (name) # @effects(read,write,alloc,io,state,trap)
+  port = env_get "PRIME_FAKE_PORT"
+  if port == 0
+    return 0
+  end
+  b:bytes = port
+  return (p.connect_buf (p.lit "127.0.0.1") (parse_i64 (bytes_ptr b) (bytes_len b)) (p.lit "prime") name)
+
+io _says (db, want) # @effects(read,write,alloc,io,state,trap)
+  e:bytes = p.error db
+  w:bytes = p.lit want
+  if (mem_find (bytes_ptr e) (bytes_len e) (bytes_ptr w) (bytes_len w)) >= 0
+    return 1
+  end
+  println "    got: {e}"
+  println "    want: {w}"
+  return 0
+
+test a_reset_while_sending_is_survived
+  big = bytes_new 16
+  for i 0 800000
+    bytes_push big "0123456789"
+  end
+  for k 0 100
+    db = _open (p.lit "reset_mid_send")
+    ps = vec_new 1
+    p.param_text ps big
+    assert_eq (p.exec db (p.lit "select $1") ps) 0
+    assert (_says db "connection lost")
+    p.close db
+  end
+end
